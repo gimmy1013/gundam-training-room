@@ -306,7 +306,7 @@ class Room {
       this.spend(W);
       const p = T.map(v => v + (rnd() - .5) * 6), s = W.size / GU;
       for (const n of this.barrels(W, ev)) {
-        const a = me.node(n);
+        const a = me.tip(n)();
         S.bullet(a, p, W.light || [1, .8, .45]);
         S.shine(a, W.light || [1, .8, .45], .5);
       }
@@ -325,7 +325,7 @@ class Room {
           continue;
         }
         fly = true; // 實彈飛到了才算打中
-        S.small.push(new Shell(S, H, g.shell, me.node(g.from[0]), () => A.ok ? foe.core : T, W.speed * 60 / GU, (p, d) => {
+        S.small.push(new Shell(S, H, g.shell, me.tip(this.barrels(g, ev)[0])(), () => A.ok ? foe.core : T, W.speed * 60 / GU, (p, d) => {
           S.add(H, W.hit, aim(p, d, [s, s, s]));
           S.shine(p, [1, .75, .45], 2);
           hit();
@@ -335,7 +335,7 @@ class Room {
     }
     else if (W.kind === 'shell') {
       this.spend(W);
-      const s = W.size / GU, all = this.barrels(W, ev).map(n => me.node(n));
+      const s = W.size / GU, all = this.barrels(W, ev).map(n => me.tip(n)());
       const mid = [0, 1, 2].map(i => all.reduce((s, a) => s + a[i], 0) / all.length);
       for (const a of all) {
         const off = a.map((v, i) => (v - mid[i]) * .5), go = norm(sub3(T.map((v, i) => v + off[i]), a));
@@ -351,7 +351,7 @@ class Room {
     }
     else if (W.kind === 'ray') {
       if (!S.fx.some(f => f.ray && f.on && !f.dead)) {
-        const { rig } = me, i = rig.ix.get(W.from[0].toLowerCase()) * 16, tip = () => at(rig.world, 0, 0, 0, i);
+        const tip = me.tip(W.from[0]);
         const f = S.add(H, W.muzzle, () => {
           const a = tip(), p = this.aim(W).p, D = norm(sub3(p, a)); // 有貫通屬性就一直照到牆邊
           const L = Math.hypot(...sub3(W.pierce ? this.wall(a, D, W.range / GU) : p, a));
@@ -371,7 +371,7 @@ class Room {
       this.land(W, W.power / W.cuts, last ? 1000 : 0, last);
     }
     else if (W.kind === 'ram') { // 整台往前衝撞，前方有一圈衝擊波
-      const tip = () => me.node(W.from[0]), s = W.size / GU, j = T.map(v => v + (rnd() - .5) * 5), k = 1 / GU;
+      const tip = me.tip(W.from[0]), s = W.size / GU, j = T.map(v => v + (rnd() - .5) * 5), k = 1 / GU;
       S.add(H, W.muzzle, () => aim(tip(), [Math.sin(me.yaw), 0, Math.cos(me.yaw)], [k, k, k]), { far: 1 });
       S.shine(tip(), W.light, 2.2);
       if (!A.ok || this.gap > W.near / GU) return;
@@ -410,11 +410,7 @@ class Room {
 
   // g 裡的每個砲口各打一道光束，still 是後座力大，光束不跟著槍口動。打中時每一道呼叫一次 each
   beams(W, ev, A, g, each) {
-    const { S, me } = this, { rig, H } = me, T = A.p;
-    const tips = this.barrels(g, ev).map(n => {
-      const i = rig.ix.get(n.toLowerCase()) * 16;
-      return () => at(rig.world, 0, 0, 0, i);
-    });
+    const { S, me } = this, { H } = me, T = A.p, tips = this.barrels(g, ev).map(n => me.tip(n));
     const mid = [0, 1, 2].map(i => tips.reduce((s, t) => s + t()[i], 0) / tips.length);
     for (const tip of tips) {
       const a = tip(), Q = T.map((v, i) => v + (a[i] - mid[i]) * (g.open ?? .5)), D = norm(sub3(Q, a)); // 兩管砲各打一邊
@@ -456,7 +452,7 @@ class Room {
   // 必殺的第一下：放出一具小模型，打中了後面的動作才接下去
   lob(W, A) {
     const { S, me, foe } = this, end = A.ok ? null : A.p, s = W.size / GU;
-    S.small.push(new Shell(S, me.H, W.shell, me.node(W.from[0]), () => end || foe.core, W.speed * 60 / GU, (p, d) => {
+    S.small.push(new Shell(S, me.H, W.shell, me.tip(W.from[0])(), () => end || foe.core, W.speed * 60 / GU, (p, d) => {
       S.add(me.H, W.hit, aim(p, d, [s, s, s]));
       S.shine(p, [1, .75, .45], 2);
       if (end || foe.safe) {

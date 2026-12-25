@@ -6,7 +6,8 @@
      show 額外顯示的零件（前面加 - 是收起來）
    必殺另外用到：
      from 從第幾格開始、grip 拿第幾組武器、launch: 1 這一下是放出小模型，打中才接後面的動作
-     fire 這一段的槍口和光束、hit 換掉打中的特效（'' 是不要）、back 背景特效、cam 鏡頭、
+     fire 這一段的槍口和光束、shot 動作裡沒標、腳本在第幾格多開的一砲、
+     hit 換掉打中的特效（'' 是不要）、back 背景特效、cam 鏡頭、
      dim 這一段的特效調暗多少（鏡頭就在砲口前面時用） */
 const GU = 6; // 畫面上的 1 單位 = 遊戲裡的 6 單位
 const RUN = 38 / 14, BOOST = 92 / 86; // 資料表的移動、噴射等級換成每秒前進多少（估計值）
@@ -77,7 +78,7 @@ function arsenal(H, U, k) {
     const m = { ...I.weapons[i], hold: I.hold[i], from: I.from[i], ...w, slot: i, form: k, gid: k + (i + 1) };
     if (m.bits) m.bits = { ...I.weapons[i].bits, ...m.bits };
     if (['shell', 'volley'].includes(w.kind)) m.shell ??= '2096'; // 資料表沒寫是哪一種砲彈的，用遊戲裡共用的那一種
-    m.v = w.v || (w.kind === 'melee' ? blades(m, acts, fast) : shots(m, acts, run, fast));
+    m.v = w.v || { ...(w.kind === 'melee' ? blades(m, acts, fast) : shots(m, acts, run, fast)), ...w.more };
     return m;
   }).filter(Boolean);
 }
@@ -163,6 +164,7 @@ class Plan {
             first: A.e.filter(e => e[0] <= a && e[1] === 'f') };
         this.items.push(I);
         this.ev.push({ t, I, k: 'start' });
+        if (it.shot !== undefined) this.ev.push({ t: t + T[it.shot] - T[a], I, k: 'h', e: [it.shot, 'h', 1] });
         for (const e of A.e) {
           if (e[0] >= a && e[0] <= b && e[1] !== 'm' && e[1] !== 'r' && !(e[0] <= a && e[1] === 'f')) {
             this.ev.push({ t: t + T[e[0]] - T[a], I, k: e[1], e });
@@ -642,6 +644,12 @@ class Body {
   node(name) {
     const i = this.rig.ix.get(name.toLowerCase());
     return at(this.rig.world, 0, 0, 0, i * 16);
+  }
+
+  // 槍口：每次呼叫都算出現在的位置。寫成 ['零件', x, y, z] 是從那個零件再偏移這麼多
+  tip(from) {
+    const { rig } = this, [name, x = 0, y = 0, z = 0] = [from].flat(), i = rig.ix.get(name.toLowerCase()) * 16;
+    return () => at(rig.world, x, y, z, i);
   }
 
   get core() {
