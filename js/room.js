@@ -89,7 +89,7 @@ class Dummy {
       if (this.state !== 'air' && this.state !== 'rise') this.to('idle', IDLE);
     }
     if (this.state === 'idle' || this.state === 'walk') {
-      const go = room.mode === 'free' && this.act === 'move';
+      const go = room.mode === 'free' && this.act === 'move' && !room.pin;
       this.wait -= dt;
       if (go) {
         if (this.wait <= 0 || Math.abs(this.b.pos[0]) > EDGE - 30 && Math.sign(this.b.pos[0]) === Math.sign(this.drift)) {
@@ -106,7 +106,7 @@ class Dummy {
       else if (b.def.id !== 'idle') {
         this.to('idle', IDLE);
       }
-      if (room.mode === 'free' && this.act === 'jump' && this.wait <= 0) {
+      if (room.mode === 'free' && this.act === 'jump' && this.wait <= 0 && !room.pin) {
         this.wait = 1.8;
         this.to('rise', ONCE('jump_01', { r: 2 }));
       }
@@ -159,6 +159,7 @@ class Room {
     this.on = {}; // 通知畫面：hit、empty、form、slot、far、revive、done
     body.onHit = (k, ev) => {
       if (k === 1) this.strike(ev);
+      if (k === 6 && this.W?.kind === 'bits') this.launch(this.W);
       if (k === 2 || k === 3) this.open = true;
     };
     body.sight = () => this.aim(this.W)?.p;
@@ -173,7 +174,7 @@ class Room {
   place() {
     const b = this.me;
     this.S.clear();
-    b.boom = null;
+    b.tidy();
     b.pos = [0, 0, -FAR];
     b.yaw = 0;
     this.vel = [0, 0];
@@ -183,7 +184,8 @@ class Room {
     this.lean = 0;
     this.combo = null;
     this.chase = null;
-    this.caught = false;
+    this.caught = this.pin = false; // caught 正在被連斬、pin 必殺途中不能動
+    this.slip = null;
     this.W = null;
     this.def = IDLE;
     this.state = 'free';
@@ -265,38 +267,50 @@ class Room {
     const H = me.H, last = ev === me.p.end;
     if (W.kind === 'melee' || W.kind === 'rush') {
       if (!this.reach(W)) return;
-      const T = foe.core, k = W.size * .034;
-      S.add(H, W.hit, () => aim(T, sub3(T, S.eye), [k, k, k * .02]), { follow: 1 }).fast = 4;
+      const T = foe.core, k = W.size * .034, no = ev.I.hit ?? W.hit;
+      if (no) S.add(H, no, () => aim(T, sub3(T, S.eye), [k, k, k * .02]), { follow: 1 }).fast = 4;
       const spark = S.add(H, '0989', aim(T, [0, 0, 1], [.034, .034, .034]));
       if (spark) spark.dim = .9;
       S.shine(T, [1, .85, .6], 1.6);
       const rush = W.kind === 'rush', going = this.caught;
       const end = rush || this.mode === 'show' ? last && this.def.variant !== 'dash' : this.combo?.end;
       this.caught = rush && !end;
+      if (W.grab && !going) { // 抓到了，後面的動作接下去
+        const at = me.node(W.grab);
+        me.gate = 0;
+        this.pin = true;
+        this.hug = { t: 0, d: foe.b.pos.map((v, i) => v - at[i]) };
+        this.roam(W.roam);
+      }
       this.land(W, rush ? W.power / W.cuts : W.power, end ? W.last || 1000 : W.down, end, going);
       return;
     }
     const A = this.aim(W), T = A.p;
     if (W.kind === 'beam') {
       this.spend(W);
-      const { rig } = me, tips = W.from.map(n => {
-        const i = rig.ix.get(n.toLowerCase()) * 16;
-        return () => at(rig.world, 0, 0, 0, i);
-      });
-      const mid = [0, 1, 2].map(i => tips.reduce((s, t) => s + t()[i], 0) / tips.length);
-      for (const tip of tips) {
-        const a = tip(), Q = T.map((v, i) => v + (a[i] - mid[i]) * .5), D = norm(sub3(Q, a)); // 兩管砲各打一邊
-        // 有貫通屬性或沒打中的光束會一直飛到牆邊
-        const end = A.ok && !W.pierce ? Q : this.wall(a, D, W.range / GU);
-        const c = S.beam(H, W.muzzle, a, end, W.wide || 1, tip);
-        S.shine(a, c, 1.6);
-        if (A.ok) {
-          const s = W.size / GU;
-          const f = S.add(H, W.hit, aim(Q, D, [s, s, s]));
-          if (f) f.dim /= tips.length * Math.max(1, W.size * .7); // 兩道光疊在一起會蓋住標靶
-          S.shine(Q, c, 1.8 / tips.length);
-          this.land(W, W.power, W.down);
-        }
+      this.beams(W, ev, A, { ...W, beam: W.muzzle }, () => this.land(W, W.power, W.down));
+    }
+    else if (W.kind === 'volley') {
+      if (ev.I.launch) return this.lob(W, A);
+      for (const g of ev.I.fire) {
+        this.beams(W, ev, A, { open: .1, ...g });
+      }
+      if (A.ok) this.land(W, W.power / W.cuts, 0, last, true);
+    }
+    else if (W.kind === 'shell') {
+      this.spend(W);
+      const s = W.size / GU, all = W.from.map(n => me.node(n));
+      const mid = [0, 1, 2].map(i => all.reduce((s, a) => s + a[i], 0) / all.length);
+      for (const a of all) {
+        const off = a.map((v, i) => (v - mid[i]) * .5), go = norm(sub3(T.map((v, i) => v + off[i]), a));
+        const end = A.ok ? null : this.wall(a, go, W.range / GU);
+        const goal = () => end || foe.core.map((v, i) => v + off[i]);
+        S.small.push(new Shell(S, H, W.shell, a, goal, W.speed * 60 / GU, (p, d) => {
+          const f = S.add(H, W.hit, aim(p, d, [s, s, s]));
+          if (f) f.dim /= all.length;
+          S.shine(p, [1, .75, .45], 2 / all.length);
+          if (!end && !foe.safe) this.land(W, W.power, W.down);
+        }));
       }
     }
     else if (W.kind === 'ray') {
@@ -332,6 +346,80 @@ class Room {
     }
   }
 
+  // g 裡的每個砲口各打一道光束，turn 是輪流打、still 是後座力大，光束不跟著槍口動。打中時每一道呼叫一次 each
+  beams(W, ev, A, g, each) {
+    const { S, me } = this, { rig, H } = me, T = A.p, turn = me.p.cuts.filter(e => e.I === ev.I).indexOf(ev);
+    const tips = (g.turn ? [g.from[turn % g.from.length]] : g.from).map(n => {
+      const i = rig.ix.get(n.toLowerCase()) * 16;
+      return () => at(rig.world, 0, 0, 0, i);
+    });
+    const mid = [0, 1, 2].map(i => tips.reduce((s, t) => s + t()[i], 0) / tips.length);
+    for (const tip of tips) {
+      const a = tip(), Q = T.map((v, i) => v + (a[i] - mid[i]) * (g.open ?? .5)), D = norm(sub3(Q, a)); // 兩管砲各打一邊
+      // 有貫通屬性或沒打中的光束會一直飛到牆邊
+      const end = A.ok && !W.pierce && !g.pierce ? Q : this.wall(a, D, W.range / GU);
+      const c = S.beam(H, g.beam, a, end, g.wide || 1, g.still ? null : tip, ev.I.dim);
+      S.shine(a, c, 1.6);
+      if (A.ok) {
+        const s = W.size / GU;
+        const f = S.add(H, g.hit || W.hit, aim(Q, D, [s, s, s]));
+        if (f) f.dim /= tips.length * Math.max(1, W.size * .7); // 兩道光疊在一起會蓋住標靶
+        S.shine(Q, c, 1.8 / tips.length);
+        each?.();
+      }
+    }
+  }
+
+  // 放出下一具龍騎兵，停在標靶旁邊自己開火
+  launch(W) {
+    const { S, me, foe } = this, i = me.seat;
+    if (i < 0) return;
+    this.spend(W);
+    const A = this.aim(W), see = !foe.off && (A.ok || this.lock), s = W.size / GU;
+    const T = A.p.map((v, i) => i === 1 ? Math.max(9, v) : clamp(v, -EDGE, EDGE)), goal = () => see ? foe.core : T;
+    const bit = new Bit(me, W, i, goal, () => {
+      const tip = () => bit.spot('funnel_01'), a = tip(), g = goal(), D = norm(sub3(g, a)), ok = see && !foe.safe;
+      const c = S.beam(me.H, W.muzzle, a, ok && !W.pierce ? g : this.wall(a, D, W.range / GU), W.wide || 1, tip);
+      S.shine(a, c, .6);
+      if (!ok) return;
+      const f = S.add(me.H, W.hit, aim(g, D, [s, s, s]));
+      if (f) f.dim *= .45; // 好幾具會同時打中
+      S.shine(g, c, 1);
+      this.land(W, W.power, W.down);
+    });
+    S.small.push(bit);
+    me.leave(i, bit);
+  }
+
+  // 必殺的第一下：放出一具小模型，打中了後面的動作才接下去
+  lob(W, A) {
+    const { S, me, foe } = this, end = A.ok ? null : A.p, s = W.size / GU;
+    S.small.push(new Shell(S, me.H, W.shell, me.node(W.from[0]), () => end || foe.core, W.speed * 60 / GU, (p, d) => {
+      S.add(me.H, W.hit, aim(p, d, [s, s, s]));
+      S.shine(p, [1, .75, .45], 2);
+      if (end || foe.safe) {
+        if (this.state === 'act') this.finish();
+        return;
+      }
+      me.gate = 0;
+      this.pin = true;
+      this.roam(W.roam);
+      foe.hurt({ power: 0, down: 0, stagger: 1, from: me.pos });
+    }));
+  }
+
+  // 必殺動作會離開原地很遠：front 往前、right 往右最少最多到哪裡，up 最高多高。
+  // 靠牆時先把兩台一起往場內挪，整段才不會穿牆
+  roam([front, right, up]) {
+    const { pos: p, yaw } = this.me, sn = Math.sin(yaw), cs = Math.cos(yaw);
+    const [x, z] = [[sn, -cs], [cs, sn]].map(([a, b], i) => {
+      const all = front.flatMap(f => right.map(r => p[i * 2] + f * a + r * b));
+      const lo = Math.min(...all), hi = Math.max(...all);
+      return lo < -EDGE ? -EDGE - lo : hi > EDGE ? EDGE - hi : 0;
+    });
+    this.slip = { t: 0, v: [x, Math.min(0, CEIL + 9 - p[1] - up), z] };
+  }
+
   // 格鬥範圍（資料表：往前、高度、半徑）碰不碰得到標靶
   reach(W) {
     const foe = this.foe;
@@ -363,7 +451,7 @@ class Room {
   // 用掉一發
   spend(W) {
     const m = this.mag(W);
-    if (W.ammo && !(this.opt.ammo || this.mode === 'show')) m.n--;
+    if (W.ammo && !(this.opt.ammo || this.mode === 'show')) m.n = Math.max(0, m.n - 1);
     m.cool = W.cool / 60;
   }
 
@@ -383,8 +471,12 @@ class Room {
           m.t = 0;
         }
       }
+      if (W.bits && b.away.size > W.ammo - m.n) { // 裝填好一具，翅膀上就回來一具，還在飛的不算
+        const i = [...b.away.keys()].find(i => !b.away.get(i));
+        if (i !== undefined) b.home(i);
+      }
     }
-    if (b.over) this.finish();
+    if (b.over || b.gate && b.t >= b.gate && this.W.grab) this.finish(); // 第一下沒抓到，後面就不接了
     if (this.combo && !['atk', 'chase'].includes(this.state)) {
       this.combo.left -= dt;
       if (this.combo.left <= 0) this.combo = null;
@@ -423,7 +515,13 @@ class Room {
       this.me.grip = this.me.info.hold[this.slot[to]];
       this.tell('form', to);
     }
-    if (s === 'act') this.W = null;
+    if (s === 'act') {
+      if (this.W.roam) { // 停在動作最後的位置，在空中就掉下來
+        this.me.settle(true);
+        this.vy = 0;
+      }
+      this.W = null;
+    }
     if (s === 'rise') {
       this.state = 'air';
       this.vy = 50;
@@ -597,11 +695,21 @@ class Room {
     this.vel[1] = easeTo(this.vel[1], want[1], grip, dt);
     this.lean = turnTo(this.lean, lean, 10, dt);
     const steady = this.state === 'free' && l <= .2 && !this.lock;
-    if (!steady) b.yaw = turnTo(b.yaw, face + this.lean, turn, dt);
+    if (!steady && !this.pin) b.yaw = turnTo(b.yaw, face + this.lean, turn, dt);
+    const S = this.slip, slip = S ? smooth((S.t + dt) / .4) - smooth(S.t / .4) : 0;
+    if (S) {
+      const q = this.foe.b.pos;
+      if (!this.W?.grab) {
+        q[0] = clamp(q[0] + S.v[0] * slip, -EDGE, EDGE);
+        q[2] = clamp(q[2] + S.v[2] * slip, -EDGE, EDGE);
+      }
+      b.pos[1] += S.v[1] * slip;
+      if ((S.t += dt) > .4) this.slip = null;
+    }
     b.tick(dt, push => {
       const p = b.pos;
-      p[0] = clamp(p[0] + (this.vel[0] + Math.sin(b.yaw) * push) * dt, -EDGE, EDGE);
-      p[2] = clamp(p[2] + (this.vel[1] + Math.cos(b.yaw) * push) * dt, -EDGE, EDGE);
+      p[0] = clamp(p[0] + (this.vel[0] + Math.sin(b.yaw) * push) * dt + (S ? S.v[0] * slip : 0), -EDGE, EDGE);
+      p[2] = clamp(p[2] + (this.vel[1] + Math.cos(b.yaw) * push) * dt + (S ? S.v[2] * slip : 0), -EDGE, EDGE);
       if (p[1] > 0 || this.vy > 0) {
         p[1] = Math.min(CEIL, p[1] + this.vy * dt);
         if (p[1] <= 0) {
@@ -629,7 +737,7 @@ class Room {
     this.combo = null;
     this.tell('slot', i);
     if (old.hold.join() === W.hold.join()) return;
-    if (this.state === 'free' && b.def.id === 'idle') {
+    if (this.state === 'free' && b.def.id === 'idle' && b.rig.acts.swap01) {
       this.state = 'swap';
       this.open = false;
       b.start({ id: 'swap', variant: W.gid, seq: [P('swap01', { r: 3, fade: .04 })], hold: W.hold });
@@ -647,7 +755,8 @@ class Room {
       c.tap = 0;
       return;
     }
-    if (m.cool > 0 || b.boom && W.kind === 'boom') return; // 還在冷卻，按著的話冷卻完就會打
+    // 還在冷卻，按著的話冷卻完就會打；丟出去的武器要等它回來
+    if (m.cool > 0 || b.boom && W.kind === 'boom' || W.bits && b.seat < 0) return;
     c.tap = 0;
     this.W = W;
     if (W.kind === 'melee') return this.slash(W);
@@ -668,7 +777,10 @@ class Room {
       this.hop = [x, z];
     }
     this.hopFast = fast;
-    if (!acts[clip]) clip = W.act + '_stay';
+    if (!acts[clip]) { // 只有站著的動作，就停下來打
+      clip = W.act + '_stay';
+      this.hop = null;
+    }
     this.state = 'atk';
     this.open = false;
     this.combo = null;
@@ -750,6 +862,7 @@ class Room {
       this.open = false;
       this.W = W;
       b.start({ id: W.gid, variant: 'x' + list.length, seq: list, W, hold: W.hold, special: true });
+      if (W.roam) b.gate = b.p.items[0].t1; // 停在第一段，打中了才往下接
     };
     this.combo = null;
     this.hop = null;
@@ -774,6 +887,7 @@ class Room {
     this.combo = null;
     this.W = null;
     b.boom && b.catchIt();
+    b.recall();
     if (b.form !== C.rig) b.setForm(C.rig);
     b.start({ id: 'change', variant: C.to, seq: C.seq, hold: b.info.hold[0] });
   }
@@ -782,14 +896,15 @@ class Room {
   show(def) {
     const b = this.me, W = def.W;
     this.S.clear();
-    b.boom = null;
+    b.tidy();
     if (def.form && def.form !== b.form) b.setForm(def.form);
     seed = 20451;
     this.def = def;
     this.W = W || null;
     this.chase = null;
     this.combo = null;
-    this.caught = false;
+    this.caught = this.pin = false;
+    this.vy = 0;
     this.state = 'show';
     b.pos = [0, 0, 0];
     b.yaw = 0;
@@ -816,7 +931,18 @@ class Room {
   follow(dt) {
     const b = this.me;
     if (this.state !== 'show') {
-      b.tick(dt, () => {});
+      const up = b.pos[1];
+      b.tick(dt, () => {
+        if (!up) return;
+        this.vy -= GRAVITY * dt;
+        b.pos[1] = Math.max(0, up + this.vy * dt);
+      });
+      if (up && !b.pos[1]) { // 必殺打完人在空中，掉下來落地
+        b.start(ONCE('jump_03', { r: 2 }));
+      }
+      else if (b.over) {
+        b.start(IDLE);
+      }
       return;
     }
     b.tick(dt, () => b.pos = b.p.at(b.t));
@@ -826,7 +952,8 @@ class Room {
       this.def = IDLE;
       b.pos[1] = 0;
       if (def.next && def.next !== b.form) b.setForm(def.next);
-      b.start(IDLE);
+      if (def.W?.roam) b.settle(true);
+      b.start(b.pos[1] ? LOOP('jump_02') : IDLE);
       this.tell('done', def);
     }
   }
@@ -835,6 +962,18 @@ class Room {
   // 站太近會互相推開：先推標靶，標靶靠牆就換玩家退
   part(dt) {
     const a = this.me.pos, foe = this.foe, b = foe.b.pos;
+    if (this.pin && this.state !== 'act' && this.state !== 'show') this.pin = this.caught = false;
+    if (this.caught && this.W.grab) { // 動作裡有一個節點專門放標靶
+      const M = this.me.rig.world, o = this.me.rig.ix.get(this.W.grab) * 16;
+      const { d } = this.hug, w = 1 - smooth(Math.min(1, (this.hug.t += dt) / .25));
+      for (let i = 0; i < 3; i++) {
+        b[i] = M[o + 12 + i] + d[i] * w;
+      }
+      foe.b.yaw = turnTo(foe.b.yaw, Math.atan2(-M[o + 8], -M[o + 10]), 25, dt);
+      foe.vy = 0;
+      return;
+    }
+    if (this.pin) return;
     if (this.caught) {
       const y = this.me.yaw, w = 1 - Math.exp(-14 * dt);
       b[0] = clamp(b[0] + (a[0] + Math.sin(y) * NEAR - b[0]) * w, -EDGE, EDGE);

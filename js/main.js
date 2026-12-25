@@ -19,7 +19,7 @@ let cv, gfx, paint;
 /* ---------- 鏡頭 ---------- */
 const cam = {
   c: [0, 9.4, 0], now: { yaw: -.52, pitch: .09, dist: 64, fov: 30 }, own: { yaw: -.52, pitch: .09, dist: 74 },
-      v: { yaw: -.52, pitch: .09, dist: 58 }, w: 0, free: false, last: null, rest: 0
+      v: { yaw: -.52, pitch: .09, dist: 58, fov: 30 }, w: 0, on: 0, free: false, last: null, rest: 0
 };
 // 自由操作的鏡頭跟在機體後面：yaw 方向、off 使用者另外轉的角度
 const FOL = { yaw: Math.PI, off: 0, pitch: .3, dist: 82, up: 17, side: 9, swing: 0, calm: 0 };
@@ -31,9 +31,38 @@ const aspect = () => (cv.clientWidth || 1) / (cv.clientHeight || 1);
 const fit = a => Math.max(1, 1.16 / a);
 const eyeLevel = b => 9.4 + b.pos[1] * .92 + (b.core[1] - b.pos[1] - 9) * .55;
 
+// 必殺動作自己指定的鏡頭：站在哪裡、看哪裡（往右、往上、往前，遊戲單位）、繞著機體轉到幾度，
+// 後面跟著每 1/60 秒靠近多少。換下一段時從當時的位置接著走。
+function staged(p, t) {
+  const rate = k => k < 1 ? -60 * Math.log(1 - k) : 1e3;
+  let v, g, r, t0;
+  const now = u => v.map((x, i) => g[i] + (x - g[i]) * Math.exp(-r[i] * u));
+  for (const I of p.items) {
+    if (!I.cam || I.i || I.t0 > t) continue;
+    const [eye, k, see, turn, q] = I.cam;
+    if (v) v = now(I.t0 - t0);
+    g = [...eye, ...see, turn];
+    v ||= [...eye, ...see, 0];
+    r = g.map((_, i) => rate(i < 6 ? k : q));
+    t0 = I.t0;
+  }
+  return v && now(t - t0);
+}
+
 // 出招時自動換的角度，都是以機體面對的方向為準
-function autoView(kind, t, R) {
-  const b = R.me, p = b.pos, sn = Math.sin(b.yaw), cs = Math.cos(b.yaw), y = eyeLevel(b);
+function autoView(D, t, R) {
+  const { kind } = D.W, b = R.me, p = b.pos, sn = Math.sin(b.yaw), cs = Math.cos(b.yaw), y = eyeLevel(b);
+  if (b.def === D) R.org = { p: [...p], sn, cs }; // 打完機體會換位置，鏡頭還是以原本站的地方為準
+  const v = staged(b.plan(D), t);
+  if (v) {
+    const O = R.org, a = v[6] * DEG, x = v[0] * Math.cos(a) + v[2] * Math.sin(a);
+    const z = v[2] * Math.cos(a) - v[0] * Math.sin(a);
+    const at = (r, u, f) => [O.p[0] + (O.sn * f - O.cs * r) / GU, O.p[1] + u / GU, O.p[2] + (O.cs * f + O.sn * r) / GU];
+    const c = at(v[3], v[4], v[5]), d = sub3(at(x, v[1], z), c), L = Math.hypot(...d);
+    const need = .5 / aspect(), T = clamp(need, Math.tan(22.5 * DEG), .77); // 直的畫面把視角放寬，不夠再往後退
+    return { yaw: Math.atan2(d[0], d[2]), pitch: Math.asin(d[1] / L), dist: L * Math.max(1, need / T) / fit(aspect()),
+        c, fov: 2 * Math.atan(T) / DEG };
+  }
   const c = d => [p[0] + sn * d, y, p[2] + cs * d], a = aspect(), q = clamp((a - .7) / .6, 0, 1);
   const back = k => Math.max(1, k / a) / fit(a); // 畫面越窄退得越遠
   // 從側面看射擊：算出剛好放得下機體和標靶的距離 D，還有鏡頭要看兩台之間的哪一點 s
@@ -49,7 +78,7 @@ function autoView(kind, t, R) {
     return { yaw: b.yaw + yaw, pitch: mix(.21, .13, q), dist: Math.max(near, D) / fit(a), c: c(s) };
   };
   if (kind === 'melee') return { yaw: b.yaw - 1.05, pitch: .12, dist: 68 * back(1.3), c: c(6) };
-  if (kind === 'beam' || kind === 'boom') return side(82, 76, 0);
+  if (['beam', 'boom', 'shell', 'bits', 'volley'].includes(kind)) return side(82, 76, 0);
   if (kind === 'ray') {
     return t < .52 ? { yaw: b.yaw - .3, pitch: .03, dist: 50, c: [p[0], p[1] + 11, p[2]] } : side(100, 100, .1);
   }
@@ -65,17 +94,25 @@ function autoView(kind, t, R) {
 function blend(want, base, T, kind, real, snap) {
   const k = r => snap ? 1 : 1 - Math.exp(-real * r), v = cam.v, n = cam.now;
   if (want) {
-    const g = cam.w < .02 ? 1 : k(kind === 'rush' ? 6 : 5);
+    let g = cam.w < .02 ? 1 : k(kind === 'rush' ? 6 : 5);
+    if (want.fov) { // 指定好的鏡頭：很快接過去，接上以後完全照著走
+      cam.on = g === 1 ? 1 : Math.min(1, cam.on + real / .4);
+      g = cam.on ** 2;
+    }
+    else {
+      cam.on = 0;
+    }
     v.yaw += wrap(want.yaw - v.yaw) * g;
     v.pitch += (want.pitch - v.pitch) * g;
     v.dist += (want.dist - v.dist) * g;
+    v.fov += ((want.fov || 30) - v.fov) * g;
   }
-  cam.w += ((want ? 1 : 0) - cam.w) * k(want ? 4.5 : 2.8);
+  cam.w += ((want ? 1 : 0) - cam.w) * k(want ? want.fov ? 9 : 4.5 : 2.8);
   const w = smooth(cam.w), C = want ? want.c : T, g = k(want && kind === 'rush' ? 7 : 9);
   n.yaw = base.yaw + wrap(v.yaw - base.yaw) * w;
   n.pitch = mix(base.pitch, v.pitch, w);
   n.dist = mix(base.dist, v.dist, w);
-  n.fov = mix(base.fov || 30, 30, w);
+  n.fov = mix(base.fov || 30, v.fov, w);
   n.fit = mix(base.fit || fit(aspect()), fit(aspect()), w);
   for (let i = 0; i < 3; i++) {
     cam.c[i] += (C[i] - cam.c[i]) * g;
@@ -96,7 +133,7 @@ function viewShow(real, snap) {
   }
   else if (cam.last && app.play) cam.last.t -= real * Math.max(.5, app.speed);
   const stay = d.loop && app.cur && cam.last?.d === app.cur && cam.last.t > 0, D = stay ? cam.last.d : d;
-  const want = app.auto && !cam.free && !D.loop && D.W ? autoView(D.W.kind, stay ? 1e3 : b.t, R) : null;
+  const want = app.auto && !cam.free && !D.loop && D.W ? autoView(D, stay ? 1e3 : b.t, R) : null;
   blend(want, cam.own, [b.pos[0], eyeLevel(b), b.pos[2]], D.W?.kind, real, snap);
 }
 
@@ -118,7 +155,7 @@ function viewFree(real, snap) {
   const pitch = clamp(fol.pitch + (lock ? Math.atan2(-rise, R.gap + 50) * .6 : 0), -.1, 1.45);
   const act = R.state === 'act' || R.state === 'chase' && b.def.special;
   if (!act) cam.free = false;
-  const want = act && app.auto && !cam.free ? autoView(R.W.kind, b.t, R) : null;
+  const want = act && app.auto && !cam.free ? autoView(b.def, b.t, R) : null;
   const base = { yaw, pitch, dist: fol.dist, fov: 40, fit: Math.max(1, .95 / aspect()) ** .75 };
   blend(want, base, T, R.W?.kind, real, snap);
 }
@@ -199,7 +236,7 @@ function resetView() {
 const SC = {
   VP: new Float32Array(16), SM: new Float32Array(32), R: new Float32Array(9), K: [1, 1], O: [0, 0], eye: [0, 0, 0],
       root: new Float32Array(8), L: norm([-.55, .95, .68]), pl: new Float32Array(16), pc: new Float32Array(12),
-      dc: [0, 0, 1, 64], t: 0, rigs: [], hall: false, decal: null
+      dc: [0, 0, 1, 64], t: 0, rigs: [], small: [], hall: false, decal: null
 };
 
 function draw() {
@@ -228,6 +265,11 @@ function draw() {
   SC.t = S.time;
   SC.hall = room;
   SC.rigs = bodies.map(b => b.rig);
+  SC.small = S.small.map(({ rig, p }) => {
+    if (!rig.gpu) gfx.small(rig);
+    const L = bodies.map(b => Math.hypot(...sub3(b.core, p)));
+    return { rig, k: L.indexOf(Math.min(...L)) }; // 影子用離它最近的那台機體的
+  });
   SC.root.fill(0);
   bodies.forEach((x, i) => {
     const k = x.core, m = [k[0], Math.max(8, k[1]), k[2]], R = 27, A = 5, B = 230;
@@ -410,8 +452,8 @@ async function unitOf(id) {
 }
 
 async function target() {
+  const t = await loadUnit('target');
   if (!app.foe) {
-    const t = await loadUnit('target');
     gfx.add(t.H);
     app.foe = new Body(t.H, t.U, new Stage());
     gfx.body(app.foe.rig);
@@ -455,8 +497,7 @@ async function enter(id) {
   picker.wait(true);
   try {
     const [u, foe] = await Promise.all([unitOf(id), target()]);
-    app.id = id;
-    app.unit = u;
+    await picker.choose(id); // 從網址直接進來，或是載入時又點了別台
     foe.S = u.stage;
     if (!u.room) u.room = new Room(u.stage, u.body, foe);
     app.room = u.room;

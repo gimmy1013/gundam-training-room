@@ -145,7 +145,7 @@ const show = {
       r.append(el('span', 'no', W.slot + 1), t, c);
       L.append(r);
     }
-    for (const [g, all] of basicMoves(app.unit.H.info[this.form])) {
+    for (const [g, all] of basicMoves(app.unit.H.info[this.form], body.rigs[this.form].acts)) {
       const r = el('div', 'row'), c = el('div', 'chips');
       for (const [name, [id, seq]] of all) {
         const def = this.def(this.form + id, () => ({ id, variant: '', form: this.form, name: g + '・' + name, label: '',
@@ -199,7 +199,7 @@ const show = {
     for (const I of p.items) {
       if (I.t0 > 0 && !I.i) put('cut', I.t0);
     }
-    for (const t of p.shots) {
+    for (const t of p.marks) {
       put('hit', t);
     }
     this.bar();

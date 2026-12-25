@@ -18,7 +18,7 @@ const picker = {
       if (more) who.append(el('span', 'more', more)); // 括號裡的字不拆成兩行
       b.append(img, who);
       if (!x.ready) b.append(el('span', 'soon', '尚未開放'));
-      b.addEventListener('click', () => this.choose(x.id));
+      b.addEventListener('click', () => this.choose(x.id).catch(fail));
       li.append(b);
       L.append(li);
     }
@@ -29,17 +29,21 @@ const picker = {
   },
 
   async choose(id) {
-    if (this.id === id) return;
-    const u = await unitOf(id), x = this.item(id);
-    this.id = id;
-    app.id = id;
-    app.unit = u;
-    if (!u.floor) u.floor = unitFloor(x.en);
+    this.want = id;
     for (const b of $$('.card')) {
-      b.setAttribute('aria-pressed', b.dataset.id === id);
+      press(b, b.dataset.id === id);
     }
-    this.back(true);
-    $('#go').disabled = false;
+    if (this.id !== id) {
+      this.wait(true);
+      const u = await unitOf(id);
+      if (this.want !== id) return; // 等資料的時候又改點別台
+      this.id = id;
+      app.id = id;
+      app.unit = u;
+      u.floor ||= unitFloor(this.item(id).en);
+      this.back(true);
+    }
+    this.wait(false);
   },
 
   // 回到選擇頁：機體站回台上
@@ -47,7 +51,7 @@ const picker = {
     const { body: b, stage: S } = app.unit;
     S.clear();
     S.mute = true;
-    b.boom = null;
+    b.tidy();
     b.pos = [0, 0, 0];
     b.yaw = 0;
     this.next = null;

@@ -2,7 +2,12 @@
    這個檔案不認得任何一台機體。模型、動作和武器數值在 units/編號/data.js，招式的做法在 units/編號/unit.js。
    招式的一段動作寫成 P('動作名稱', { ... })，可以用的欄位：
      r 播放倍率、n 重複次數、to 播到第幾格就停、hold 播完多停幾秒、fade 和上一段銜接的秒數、
-     v [橫向, 向前] 的移動速度、y [起點, 終點, 曲線] 的高度、trail: 1 留下刀光、show 額外顯示的零件 */
+     v [橫向, 向前] 的移動速度、y [起點, 終點, 曲線] 的高度、trail: 1 留下刀光、
+     show 額外顯示的零件（前面加 - 是收起來）
+   必殺另外用到：
+     from 從第幾格開始、grip 拿第幾組武器、launch: 1 這一下是放出小模型，打中才接後面的動作
+     fire 這一段的槍口和光束、hit 換掉打中的特效（'' 是不要）、back 背景特效、cam 鏡頭、
+     dim 這一段的特效調暗多少（鏡頭就在砲口前面時用） */
 const GU = 6; // 畫面上的 1 單位 = 遊戲裡的 6 單位
 const RUN = 38 / 14, BOOST = 92 / 86; // 資料表的移動、噴射等級換成每秒前進多少（估計值）
 const NEAR = 13, FAR = 60; // 招式分解時標靶站多遠：格鬥、射擊
@@ -11,10 +16,11 @@ const EASE = { in: t => t * t, out: t => 1 - (1 - t) * (1 - t) };
 const DIR = { forward: [0, 1], backward: [0, -1], left: [1, 0], right: [-1, 0] };
 const IDLE = { id: 'idle', variant: '', seq: [P('wait_01', { fade: .18 })], loop: true };
 
-// 射擊武器在四種狀態下的動作
-const shots = (m, run, fast) => {
+// 射擊武器在四種狀態下的動作。有些武器只有站著的動作，沒有的就不列
+const shots = (m, acts, run, fast) => {
   const id = m.act, r = m.rate;
-  return {
+  const own = { stay: '_stay', run: '_run_forward', jump: '_jump', dash: '_dash_forward' };
+  const all = {
     stay: ['站立', [P(id + '_stay', { r })]],
     run: [
       '奔跑',
@@ -38,6 +44,10 @@ const shots = (m, run, fast) => {
       ]
     ]
   };
+  for (const k in own) {
+    if (!acts[id + own[k]]) delete all[k];
+  }
+  return all;
 };
 
 // 格鬥武器：站著連續攻擊，有衝刺動作的再加一招衝刺斬
@@ -64,13 +74,14 @@ function arsenal(H, U, k) {
   const I = H.info[k], acts = H.forms[k].acts, run = I.move * RUN, fast = I.dash * BOOST;
   return U.forms[k].weapons.map((w, i) => {
     const m = { ...I.weapons[i], hold: I.hold[i], from: I.from[i], ...w, slot: i, form: k, gid: k + (i + 1) };
-    m.v = w.v || (w.kind === 'melee' ? blades(m, acts, fast) : shots(m, run, fast));
+    if (m.bits) m.bits = { ...I.weapons[i].bits, ...m.bits };
+    m.v = w.v || (w.kind === 'melee' ? blades(m, acts, fast) : shots(m, acts, run, fast));
     return m;
   });
 }
 
-// 每台機體都有的基本動作
-function basicMoves(I) {
+// 每台機體都有的基本動作，缺的就不列
+function basicMoves(I, acts) {
   const run = I.move * RUN, fast = I.dash * BOOST;
   const walk = d => {
     const v = DIR[d].map(x => x * run);
@@ -81,7 +92,7 @@ function basicMoves(I) {
     return [id, [P(id + '_01', { r: 3.12, v }), P(id + '_02', { n: 4, v }), P(id + '_03', { r: 2, v: [0, 0] })]];
   };
   const one = (id, c = id, o = {}) => [id, [P(c, o)]];
-  return [
+  const all = [
     ['移動', [['前進', walk('forward')], ['後退', walk('backward')], ['左移', walk('left')], ['右移', walk('right')]]],
     ['噴射', [['向前', glide('forward')], ['向後', glide('backward')], ['向左', glide('left')], ['向右', glide('right')]]],
     [
@@ -116,6 +127,7 @@ function basicMoves(I) {
       ]
     ]
   ];
+  return all.map(([g, list]) => [g, list.filter(x => x[1][1].every(it => acts[it.c]))]).filter(x => x[1].length);
 }
 
 /* ---------- 把招式排成時間表：哪個動作、第幾格、機體在哪裡 ---------- */
@@ -159,9 +171,10 @@ class Plan {
     this.dur = t;
     this.ev.map((e, i) => e.n = i);
     this.ev.sort((x, y) => x.t - y.t || x.n - y.n);
-    const cuts = this.ev.filter(e => e.k === 'h' && e.e[2] === 1);
+    const cuts = this.cuts = this.ev.filter(e => e.k === 'h' && e.e[2] === 1);
     this.shots = cuts.map(e => e.t); // 打出去的時間
     this.end = cuts[cuts.length - 1];
+    this.marks = cuts.length ? this.shots : this.ev.filter(e => e.k === 'h' && e.e[2] === 6).map(e => e.t); // 畫在時間軸上
   }
 
   // 一段動作開始 u 秒後播到第幾格
@@ -216,14 +229,20 @@ class Plan {
 
 /* ---------- 場地：不屬於任何一台機體的特效、光束、閃光、聲音 ---------- */
 const DIM = { '0915': .26, '0344': .5, '0334': .5, '0081': .45, '0270': .55, '0290': .55, '0202': .5, '0152': .6,
-    '0450': .6 }; // 太亮的特效調暗
+    '0450': .6, '0424': .45, '0163': .3, '0132': .5 }; // 太亮的特效調暗
 const local = e => TRS([e[5], e[6], e[7]], eulerQ(e[11], e[12], e[13]), [e[8], e[9], e[10]]);
+// 特效用的模型往前伸多長
+const depth = (H, id) => {
+  const x = H.fxm[id], M = H.meshes[x.m];
+  return x.far ||= new Float32Array(H.buf, H.at + M.p, M.nv * 3).reduce((s, v, i) => i % 3 === 2 ? Math.max(s, -v) : s, 0);
+};
 
 class Stage {
   constructor() {
     this.fx = [];
     this.beams = [];
     this.flash = [];
+    this.small = []; // 自己會飛的小模型：龍騎兵、實彈（fly.js）
     this.time = 0;
     this.eye = [0, 20, 90];
     this.ear = null;
@@ -234,6 +253,10 @@ class Stage {
     this.fx = [];
     this.beams = [];
     this.flash = [];
+    for (const x of this.small) {
+      x.free();
+    }
+    this.small = [];
   }
 
   add(H, no, M, o) {
@@ -253,19 +276,34 @@ class Stage {
   }
 
   // 光束：武器表指定的特效裡有圖片、顏色、粗細和時間，這裡把它從槍口拉長到打中的地方
-  beam(H, no, a, b, wide, from) {
-    const e = H.fx[no]?.e.find(e => e.tx);
+  beam(H, no, a, b, wide, from, dim = 1) {
+    const all = H.fx[no]?.e || [], tubes = all.filter(e => e.m), e = all.find(e => e.tx);
+    if (tubes.length) return this.tube(H, no, a, b, wide, tubes, dim);
     if (!e) return [1, 1, 1];
     const c = e.c.map(v => (v[0] + v[1]) / 2 * Math.min(e.mx, 2)), k = e.k || [[1, 1, 1, 0]];
     const life = (e.life[0] + e.life[1]) / 2;
-    this.beams.push({ a, b, t: this.time, from, tx: e.tx, w: (e.sz[0][0] + e.sz[0][1]) / 2 / GU * wide, c, k, life,
-        n: e.sub?.[0] || 1, fo: e.fo ?? life / 2 });
+    this.beams.push({ a, b, t: this.time, from, tx: e.tx, w: (e.sz[0][0] + e.sz[0][1]) / 2 / GU * wide, k, life,
+        c: c.map(v => v * dim), n: e.sub?.[0] || 1, fo: e.fo ?? life / 2 });
     const top = Math.max(...c);
     return c.map(v => v / top); // 照亮周圍用的顏色
   }
 
+  // 有些光束是一根圓柱模型，整組特效照原樣放，只把長度拉到打中的地方
+  tube(H, no, a, b, wide, tubes, dim) {
+    const d = sub3(b, a), s = wide / GU, top = a => Math.max(...a);
+    const far = top(tubes.map(e => e.sz[2][1] * top(e.k.map(k => k[2])) * depth(H, e.m)));
+    this.add(H, no, aim(a, d, [s, s, Math.hypot(...d) / far]), { far: 1 }).dim *= dim;
+    const c = [0, 1, 2].map(i => tubes.reduce((s, e) => s + e.c[i][1], 0));
+    return c.map(v => v / top(c));
+  }
+
   step(dt) {
     this.time += dt;
+    for (const x of this.small) {
+      if (!x.dead) x.step(dt);
+      if (x.dead) x.free();
+    }
+    this.small = this.small.filter(x => !x.dead);
     for (let i = this.fx.length; i--;) {
       const f = this.fx[i];
       f.step(dt * (f.fast || 1));
@@ -283,6 +321,9 @@ class Stage {
     const now = this.time;
     for (const f of this.fx) {
       P.fx(f);
+    }
+    for (const x of this.small) {
+      x.paint(P);
     }
     for (const b of this.beams) {
       const a = now - b.t, u = a / b.life, q = Math.min(b.n - 1, Math.floor(u * b.n)), { n, k } = b;
@@ -338,19 +379,17 @@ class Body {
     this.S = stage;
     this.rigs = {};
     this.arms = {};
-    this.held = new Set();
+    this.held = {}; // 每個形態換武器時會出現或收起來的零件
+    this.away = new Map(); // 放出去的龍騎兵：第幾具、還在飛的話是哪一個小模型
+    this.backs = [];
     for (const k in H.forms) {
       this.rigs[k] = new Rig(H, k);
       this.arms[k] = U.forms[k].weapons ? arsenal(H, U, k) : [];
       for (const W of this.arms[k]) { // 必殺的威力是整套的，平均分給每一下
-        if (W.type === '必殺') W.cuts = new Plan(this.rigs[k], { seq: W.v.stay[1] }).shots.length;
+        if (W.type === '必殺') W.cuts = new Plan(this.rigs[k], { seq: W.v.stay[1] }).cuts.filter(e => !e.I.launch).length;
       }
-      for (const list of H.info[k].hold) {
-        for (const p of list) {
-          this.held.add(p.toLowerCase());
-        }
-      }
-      this.rigs[k].wide = this.rigs[k].reach(IDLE.seq[0].c, this.held);
+      this.held[k] = new Set(H.info[k].hold.flat().map(p => p.toLowerCase()));
+      this.rigs[k].wide = this.rigs[k].reach(IDLE.seq[0].c, this.held[k]);
     }
     this.fx = [];
     this.trails = [];
@@ -362,6 +401,7 @@ class Body {
     this.w = 1;
     this.wd = 1e-3;
     this.boom = null; // 飛在外面的武器
+    this.gate = 0; // 時間先停在這裡，等放出去的東西打中
     this.guard = false;
     this.onHit = null; // 動作播到「打出去」那一格時呼叫
     this.sight = null; // 瞄準哪一點
@@ -385,9 +425,13 @@ class Body {
   }
 
   setForm(k) {
-    const old = this.rig, r = this.rigs[k], held = this.held;
+    const old = this.rig, r = this.rigs[k], held = new Set([...this.held[this.form] || [], ...this.held[k]]);
     this.form = k;
     this.rig = r;
+    // 龍騎兵收在身上是哪幾個零件
+    const B = this.arms[k].find(w => w.bits)?.bits;
+    this.away.clear();
+    this.seats = B ? B.seat.map(x => [x[1], (B.twin || '') + x[1]].map(p => r.ix.get(p.toLowerCase()))) : [];
     if (old && old !== r) {
       // 兩種形態的骨架不同，把共有的關節姿勢帶過去，銜接才不會跳
       r.cur.set(r.bind);
@@ -427,21 +471,84 @@ class Body {
     return f;
   }
 
-  hide() {
+  hide(grip = this.grip) {
     const r = this.rig;
     r.hidden.clear();
-    const show = this.grip.map(p => p.toLowerCase());
-    for (const p of this.held) {
+    const show = grip.map(p => p.toLowerCase());
+    for (const p of this.held[this.form]) {
       if (!show.includes(p) && r.ix.has(p)) r.hidden.add(r.ix.get(p));
     }
     for (const p of this.set.never || []) {
       r.hidden.add(r.ix.get(p));
     }
     if (this.boom) r.hidden.add(this.boom.node);
+    for (const i of this.away.keys()) {
+      this.seats[i].forEach(n => r.hidden.add(n));
+    }
+  }
+
+  // 下一具還在身上的龍騎兵，沒有就是 -1
+  get seat() {
+    return this.seats.findIndex((_, i) => !this.away.has(i));
+  }
+
+  // 龍騎兵離開、回到身上
+  leave(i, bit) {
+    this.away.set(i, bit);
+    this.seats[i].forEach(n => this.rig.hidden.add(n));
+  }
+
+  home(i) {
+    const r = this.rig;
+    this.away.delete(i);
+    for (const p of this.grip) {
+      const n = r.ix.get(p.toLowerCase());
+      if (this.seats[i].includes(n)) r.hidden.delete(n);
+    }
+  }
+
+  // 飛在外面的都不算了
+  tidy() {
+    this.boom = null;
+    this.away.clear();
+  }
+
+  // 變形前把龍騎兵收掉
+  recall() {
+    for (const x of this.away.values()) {
+      x?.quit();
+    }
+  }
+
+  // 必殺的背景特效：留在機體旁邊，這套動作結束就收掉。位置是往右、往上、往前多遠
+  back([no, size, [r, u, f] = [0, 0, 0]]) {
+    const y = this.yaw, s = size / GU, X = [-Math.sin(y), 0, -Math.cos(y)], Z = [Math.cos(y), 0, -Math.sin(y)];
+    const p = this.pos.map((v, i) => v + (-Z[i] * r - X[i] * f + (i === 1 ? u : 0)) / GU);
+    const x = this.S.add(this.H, no, new Float32Array([...X.map(v => v * s), 0, 0, s, 0, 0, ...Z.map(v => v * s), 0,
+        ...p, 1]));
+    if (x) this.backs.push(x);
+  }
+
+  // 動作把機體帶離原地時，把站的位置搬到機體現在的地方，接下來才不會滑回去。air：高度也一起
+  settle(air) {
+    const r = this.rig, q = r.ix.get('bipcore') * 10, c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    const [x, y, z] = r.cur.slice(q + 7, q + 10), up = air ? Math.max(0, y - r.bind[q + 8]) : 0;
+    this.pos = [this.pos[0] + c * x + s * z, this.pos[1] + up, this.pos[2] - s * x + c * z];
+    for (let i = 0; i < r.n; i++) {
+      if (r.par[i] >= 0) continue;
+      r.cur[i * 10 + 7] -= x;
+      r.cur[i * 10 + 8] -= up;
+      r.cur[i * 10 + 9] -= z;
+    }
   }
 
   // snap：不和上一個動作銜接，直接換過去
   start(def, snap) {
+    for (const f of this.backs) {
+      f.stop();
+    }
+    this.backs = [];
+    this.gate = 0;
     this.def = def;
     this.p = this.plan(def);
     this.t = 0;
@@ -472,10 +579,16 @@ class Body {
       this.w = 1;
     }
     this.item = I;
-    this.hide();
+    this.hide(I.grip === undefined ? undefined : this.info.hold[I.grip]);
     for (const s of I.show || []) {
-      r.hidden.delete(r.ix.get(s));
+      if (s[0] === '-') {
+        r.hidden.add(r.ix.get(s.slice(1)));
+      }
+      else {
+        r.hidden.delete(r.ix.get(s));
+      }
     }
+    if (I.back && !I.i) I.back.forEach(x => this.back(x));
     const keep = new Set();
     for (const e of I.first) {
       const n = r.byId.get(e[4]);
@@ -488,6 +601,7 @@ class Body {
       }
       else {
         f = this.attach(e, n);
+        f.dim *= I.dim ?? 1;
       }
       keep.add(f);
     }
@@ -524,6 +638,7 @@ class Body {
         if (f.slot === e[2] && f.on) f.stop();
       }
       const f = this.attach(e, n);
+      f.dim *= ev.I.dim ?? 1;
       if (r.names[n] === 'T_node_01') { // 這個節點上的特效放出去就留在原地
         const M = f.mat().slice();
         f.mat = () => M;
@@ -542,6 +657,7 @@ class Body {
     else if (ev.k === 'v') {
       const n = r.byId.get(e[2]);
       if (this.boom && this.boom.node === n) return;
+      if (e[3] && [...this.away.keys()].some(i => this.seats[i].includes(n))) return;
       if (e[3]) {
         r.hidden.delete(n);
       }
@@ -584,6 +700,7 @@ class Body {
   tick(dt, place) {
     const p = this.p, r = this.rig;
     let t = this.t + dt;
+    if (this.gate && t > this.gate) t = Math.max(this.t, this.gate);
     this.over = false;
     if (t >= p.dur) {
       if (this.def.loop) {

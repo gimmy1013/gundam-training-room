@@ -23,7 +23,7 @@ UNIT('15045', {
       ]
     },
     B: {
-      label: '背包分離', shield: '1126', never: ['rnd'],
+      label: '背包分離', shield: '1126', never: ['rnd', 'bs+bs'],
       weapons: [
         { name: '超級蜥蜴座光束軍刀（二刀流）', short: '二刀流', type: '格鬥', kind: 'melee', act: 'atk01', combo: '四連斬', trail: 1 },
         {

@@ -154,7 +154,7 @@ function loadUnit(id) {
 class Rig {
   constructor(H, k) {
     this.H = H;
-    const N = H.forms[k].nodes;
+    const own = H.forms[k] || H.props[k], N = own.nodes; // 機體的形態，或會自己飛的小模型
     this.k = k;
     this.n = N.length;
     this.names = N.map(n => H.names[n[0]]);
@@ -170,7 +170,7 @@ class Rig {
     this.bones = new Float32Array((this.n + 1) * 16);
     this.hidden = new Set();
     this.vis = new Uint8Array(this.n).fill(1);
-    this.acts = H.forms[k].acts;
+    this.acts = own.acts;
     this.cache = {};
   }
 
@@ -374,6 +374,11 @@ class Fx {
       const r = rr(e.ra), a = rnd() * TAU;
       if (e.sh === 3) {
         x[0] = Math.cos(a) * r;
+        x[2] = Math.sin(a) * r;
+      }
+      else if (e.sh === 4) {
+        x[0] = e.lo ? rr(e.lo[0]) : 0;
+        x[1] = Math.cos(a) * r;
         x[2] = Math.sin(a) * r;
       }
       else if (e.sh === 5) {
@@ -669,6 +674,24 @@ class Paint {
         V[o + k + 5 + i] = ca[i];
       }
     }
+  }
+
+  // 拖尾：一條面向鏡頭的帶子，圖片的左邊是頭、右邊是尾
+  tail(pts, tx, w, life, now) {
+    const n = pts.length, B = this.get(tx, 3), o = B.nv;
+    if (n < 2) return;
+    B.room(n * 2, n * 6 - 6);
+    pts.forEach((q, i) => {
+      const a = pts[Math.max(0, i - 1)].p, b = pts[Math.min(n - 1, i + 1)].p, u = clamp((now - q.t) / life, 0, 1);
+      const s = norm(cross(sub3(b, a), sub3(this.eye, q.p))).map(v => v * w / 2), c = 1 - u * u;
+      B.vert(q.p.map((v, j) => v - s[j]), u, 0, c, c, c);
+      B.vert(q.p.map((v, j) => v + s[j]), u, 1, c, c, c);
+      if (i) {
+        for (const j of [-2, -1, 0, -1, 1, 0]) {
+          B.i[B.ni++] = o + i * 2 + j;
+        }
+      }
+    });
   }
 
   glow(p, s, c, tx = '0022') {

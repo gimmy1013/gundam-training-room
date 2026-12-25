@@ -480,6 +480,17 @@ class View {
   }
 
   body(rig, extra) {
+    rig.gpu = { ...this.solid(rig, extra), t: this.places(rig) };
+  }
+
+  // 小模型：同一種只放一份頂點，每一具各記自己的位置
+  small(rig) {
+    const all = rig.H.solid ||= {};
+    rig.gpu = { ...(all[rig.k] ||= this.solid(rig)), t: this.places(rig) };
+  }
+
+  // 一副骨架的所有頂點。extra：另外多畫一份的零件
+  solid(rig, extra) {
     const { gl } = this, { H } = rig, V = [], group = new Map();
     const list = rig.mesh.map((m, i) => [m, i]).filter(x => x[0] >= 0);
     if (extra !== undefined) list.push([extra, rig.n]);
@@ -541,7 +552,12 @@ class View {
     gl.vertexAttribPointer(2, 2, gl.SHORT, true, 24, 16);
     gl.vertexAttribIPointer(3, 4, gl.UNSIGNED_BYTE, 24, 20);
     gl.bindVertexArray(null);
-    const t = gl.createTexture();
+    return { va, n: I.length, tris: I.length / 3, runs };
+  }
+
+  // 放每個關節位置的貼圖
+  places(rig) {
+    const { gl } = this, t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, (rig.n + 1) * 4, 1, 0, gl.RGBA, gl.FLOAT, null);
     for (const a of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) {
@@ -550,7 +566,7 @@ class View {
     for (const a of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) {
       gl.texParameteri(gl.TEXTURE_2D, a, gl.CLAMP_TO_EDGE);
     }
-    rig.gpu = { va, t, n: I.length, tris: I.length / 3, runs };
+    return t;
   }
 
   // 地板上的圖案
@@ -644,8 +660,9 @@ class View {
     gl.bindTexture(gl.TEXTURE_2D, t);
   }
 
-  parts(k, VP, flip, S) {
-    const { gl } = this, u = this.use('model'), rig = S.rigs[k];
+  // k：用哪一台機體的影子
+  parts({ rig, k }, VP, flip, S) {
+    const { gl } = this, u = this.use('model');
     this.bind(0, rig.gpu.t);
     this.bind(2, this.sm);
     gl.uniform1i(u.uB, 0);
@@ -712,10 +729,11 @@ class View {
     gl.disable(gl.BLEND);
   }
 
-  // S：rigs 要畫的機體（最多兩台）、SM 影子的矩陣、root 腳下的位置、hall 是否在機房裡、dc 和 decal 地板圖案
+  // S：rigs 要畫的機體（最多兩台）、small 小模型、SM 影子的矩陣、root 腳下的位置、hall 是否在機房裡、
+  // dc 和 decal 地板圖案
   draw(paint, S) {
-    const { gl } = this;
-    for (const rig of S.rigs) {
+    const { gl } = this, all = [...S.rigs.map((rig, k) => ({ rig, k })), ...S.small];
+    for (const { rig } of all) {
       gl.bindTexture(gl.TEXTURE_2D, rig.gpu.t);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, (rig.n + 1) * 4, 1, gl.RGBA, gl.FLOAT, rig.bones);
     }
@@ -733,7 +751,7 @@ class View {
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(k * this.side, 0, this.side, this.side);
       gl.uniformMatrix4fv(u.uVP, false, S.SM.subarray(k * 16, k * 16 + 16));
-      for (const rig of S.rigs) {
+      for (const { rig } of all) {
         this.bind(0, rig.gpu.t);
         gl.bindVertexArray(rig.gpu.va);
         gl.drawElements(gl.TRIANGLES, rig.gpu.n, gl.UNSIGNED_SHORT, 0);
@@ -757,7 +775,7 @@ class View {
     }
     if (S.eye[1] > 0) {
       if (S.hall) this.walls(S.VP, true, S);
-      S.rigs.forEach((_, k) => this.parts(k, S.VP, true, S));
+      all.forEach(x => this.parts(x, S.VP, true, S));
       this.glow(paint, S.VP, true, .55);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       u = this.use('floor');
@@ -780,7 +798,7 @@ class View {
       gl.disable(gl.BLEND);
     }
     if (S.hall) this.walls(S.VP, false, S);
-    S.rigs.forEach((_, k) => this.parts(k, S.VP, false, S));
+    all.forEach(x => this.parts(x, S.VP, false, S));
     this.glow(paint, S.VP, false, 1);
     if (this.okMS) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.ms);
