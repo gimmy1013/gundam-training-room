@@ -235,7 +235,7 @@ const show = {
       this.idle();
     }
     else if (n) { // 同一個數字再按一次，換下一種動作
-      const W = app.unit.body.arms[this.form][n - 1];
+      const W = app.unit.body.arms[this.form].find(w => w.slot === n - 1);
       if (!W) return;
       const V = Object.keys(W.v), c = app.cur?.W === W ? V.indexOf(app.cur.variant) : -1;
       this.run(this.move(W, V[(c + 1) % V.length]));

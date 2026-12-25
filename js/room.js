@@ -68,6 +68,7 @@ class Dummy {
       b.yaw = Math.atan2(-d[0], -d[2]);
       this.to('down', ONCE(h.fly ? 'knockdown_splash' : 'knockdown_back', { fade: .05 }));
     }
+    else if (h.light && this.state === 'hurt' && b.t < .25) {} // 機關槍打得很密，後仰的動作不用每一發都重來
     else if (b.pos[1] < .1 || h.stagger) {
       const v = h.hold ? 1.5 : h.stagger ? 9 : 4; // 持續照射時留在光束裡
       this.vel = [d[0] * v, d[2] * v];
@@ -211,7 +212,7 @@ class Room {
   }
 
   get weapon() {
-    return this.arms[this.slot[this.me.form]];
+    return this.arms.find(w => w.slot === this.slot[this.me.form]);
   }
 
   mag(W) {
@@ -268,7 +269,12 @@ class Room {
     if (W.kind === 'melee' || W.kind === 'rush') {
       if (!this.reach(W)) return;
       const T = foe.core, k = W.size * .034, no = ev.I.hit ?? W.hit;
-      if (no) S.add(H, no, () => aim(T, sub3(T, S.eye), [k, k, k * .02]), { follow: 1 }).fast = 4;
+      if (Array.isArray(no)) { // 必殺腳本指定的大特效：[編號, 大小]
+        S.add(H, no[0], aim(T, sub3(T, me.core), [1, 1, 1].map(v => v * no[1] / GU)));
+      }
+      else if (no) {
+        S.add(H, no, () => aim(T, sub3(T, S.eye), [k, k, k * .02]), { follow: 1 }).fast = 4;
+      }
       const spark = S.add(H, '0989', aim(T, [0, 0, 1], [.034, .034, .034]));
       if (spark) spark.dim = .9;
       S.shine(T, [1, .85, .6], 1.6);
@@ -290,6 +296,19 @@ class Room {
       this.spend(W);
       this.beams(W, ev, A, { ...W, beam: W.muzzle }, () => this.land(W, W.power, W.down));
     }
+    else if (W.kind === 'gun') {
+      if (W.ammo && !this.mag(W).n && !this.opt.ammo && this.mode === 'free') return; // 打到一半沒子彈了
+      this.spend(W);
+      const p = T.map(v => v + (rnd() - .5) * 6), s = W.size / GU;
+      if (W.muzzle) {
+        this.beams(W, ev, { p, ok: A.ok }, { ...W, beam: W.muzzle });
+      }
+      else if (A.ok) { // 資料表沒有指定光束，只有槍口的火光和打中的火花
+        S.add(H, W.hit, aim(p, sub3(p, me.core), [s, s, s]));
+        S.shine(p, [1, .8, .5], .7);
+      }
+      if (A.ok) this.land(W, W.power, W.down);
+    }
     else if (W.kind === 'volley') {
       if (ev.I.launch) return this.lob(W, A);
       for (const g of ev.I.fire) {
@@ -299,7 +318,7 @@ class Room {
     }
     else if (W.kind === 'shell') {
       this.spend(W);
-      const s = W.size / GU, all = W.from.map(n => me.node(n));
+      const s = W.size / GU, all = this.barrels(W, ev).map(n => me.node(n));
       const mid = [0, 1, 2].map(i => all.reduce((s, a) => s + a[i], 0) / all.length);
       for (const a of all) {
         const off = a.map((v, i) => (v - mid[i]) * .5), go = norm(sub3(T.map((v, i) => v + off[i]), a));
@@ -333,6 +352,16 @@ class Room {
       S.shine(T, [.85, 1, .6], 1.8);
       this.land(W, W.power / W.cuts, last ? 1000 : 0, last);
     }
+    else if (W.kind === 'toss') {
+      const i = W.from.indexOf(this.barrels(W, ev)[0]), ok = A.ok, spot = [...T], s = W.size / GU;
+      this.spend(W);
+      S.small.push(new Toss(me, W, i, () => ok && !foe.safe ? foe.core : spot, p => {
+        if (!ok || foe.safe) return;
+        S.add(H, W.hit, aim(p, sub3(p, me.core), [s, s, s]));
+        S.shine(p, [1, .75, .45], 2);
+        this.land(W, W.power, W.down);
+      }));
+    }
     else if (W.kind === 'boom') {
       this.spend(W);
       const ok = A.ok, spot = [...T];
@@ -346,10 +375,16 @@ class Room {
     }
   }
 
-  // g 裡的每個砲口各打一道光束，turn 是輪流打、still 是後座力大，光束不跟著槍口動。打中時每一道呼叫一次 each
+  // 這一下從哪幾個砲口打出去。turn 是輪流打
+  barrels(g, ev) {
+    if (!g.turn) return g.from;
+    return [g.from[this.me.p.cuts.filter(e => e.I === ev.I).indexOf(ev) % g.from.length]];
+  }
+
+  // g 裡的每個砲口各打一道光束，still 是後座力大，光束不跟著槍口動。打中時每一道呼叫一次 each
   beams(W, ev, A, g, each) {
-    const { S, me } = this, { rig, H } = me, T = A.p, turn = me.p.cuts.filter(e => e.I === ev.I).indexOf(ev);
-    const tips = (g.turn ? [g.from[turn % g.from.length]] : g.from).map(n => {
+    const { S, me } = this, { rig, H } = me, T = A.p;
+    const tips = this.barrels(g, ev).map(n => {
       const i = rig.ix.get(n.toLowerCase()) * 16;
       return () => at(rig.world, 0, 0, 0, i);
     });
@@ -361,7 +396,7 @@ class Room {
       const c = S.beam(H, g.beam, a, end, g.wide || 1, g.still ? null : tip, ev.I.dim);
       S.shine(a, c, 1.6);
       if (A.ok) {
-        const s = W.size / GU;
+        const s = (g.size ?? W.size) / GU;
         const f = S.add(H, g.hit || W.hit, aim(Q, D, [s, s, s]));
         if (f) f.dim /= tips.length * Math.max(1, W.size * .7); // 兩道光疊在一起會蓋住標靶
         S.shine(Q, c, 1.8 / tips.length);
@@ -426,7 +461,7 @@ class Room {
     if (foe.off || foe.safe) return false;
     if (W.kind === 'rush' && this.caught) return true;
     if (this.mode === 'show') return this.gap < 24;
-    const z = W.kind === 'rush' ? [50, 50, 80] : W.zone, me = this.me, p = foe.b.pos;
+    const z = W.kind === 'rush' ? [50, 50, 80] : W.zone[2] ? W.zone : [50, 50, 60], me = this.me, p = foe.b.pos;
     const dx = p[0] - me.pos[0] - Math.sin(me.yaw) * z[0] / GU, dz = p[2] - me.pos[2] - Math.cos(me.yaw) * z[0] / GU;
     return Math.hypot(dx, dz) < z[2] / GU + 3 && Math.abs(foe.core[1] - me.core[1]) < z[1] / GU + 9;
   }
@@ -444,7 +479,8 @@ class Room {
     s.last = 0;
     s.W = W;
     s.best = Math.max(s.best, s.sum);
-    foe.hurt({ power, down, fly, from: this.me.pos, stagger: W.stagger, hold: W.kind === 'ray' });
+    foe.hurt({ power, down, fly, from: this.me.pos, stagger: W.stagger, hold: W.kind === 'ray',
+      light: W.kind === 'gun' });
     this.tell('hit', { W, power, p: foe.core });
   }
 
@@ -452,7 +488,7 @@ class Room {
   spend(W) {
     const m = this.mag(W);
     if (W.ammo && !(this.opt.ammo || this.mode === 'show')) m.n = Math.max(0, m.n - 1);
-    m.cool = W.cool / 60;
+    m.cool = W.kind === 'gun' ? 0 : W.cool / 60; // 機關槍每一發的間隔已經算在動作裡
   }
 
   /* ---------- 自由操作 ---------- */
@@ -472,8 +508,8 @@ class Room {
         }
       }
       if (W.bits && b.away.size > W.ammo - m.n) { // 裝填好一具，翅膀上就回來一具，還在飛的不算
-        const i = [...b.away.keys()].find(i => !b.away.get(i));
-        if (i !== undefined) b.home(i);
+        const all = [...b.away.keys()], i = W.bits.chain ? Math.max(...all) : all.find(i => !b.away.get(i));
+        if (i !== undefined && !b.away.get(i)) b.home(i);
       }
     }
     if (b.over || b.gate && b.t >= b.gate && this.W.grab) this.finish(); // 第一下沒抓到，後面就不接了
@@ -724,8 +760,9 @@ class Room {
     });
   }
 
+  // i 是第幾格，不是陣列的位置：有些形態中間空一格
   pick(i) {
-    const W = this.arms[i];
+    const W = this.arms.find(w => w.slot === i);
     if (!W) return;
     if (W.type === '必殺') {
       this.cmd.special = .4;
@@ -756,7 +793,7 @@ class Room {
       return;
     }
     // 還在冷卻，按著的話冷卻完就會打；丟出去的武器要等它回來
-    if (m.cool > 0 || b.boom && W.kind === 'boom' || W.bits && b.seat < 0) return;
+    if (m.cool > 0 || b.boom && W.kind === 'boom' || W.toss && b.out.size || W.bits && b.seat < 0) return;
     c.tap = 0;
     this.W = W;
     if (W.kind === 'melee') return this.slash(W);
@@ -886,7 +923,6 @@ class Room {
     this.open = false;
     this.combo = null;
     this.W = null;
-    b.boom && b.catchIt();
     b.recall();
     if (b.form !== C.rig) b.setForm(C.rig);
     b.start({ id: 'change', variant: C.to, seq: C.seq, hold: b.info.hold[0] });
@@ -921,6 +957,7 @@ class Room {
   rewind(def, t) {
     this.quiet = this.S.mute = true;
     this.show(def);
+    this.me.fx = this.me.fx.filter(f => f.on); // 上一招還沒散掉的火光不要留在畫面上
     const T = clamp(t, 0, this.me.p.dur - 1e-4);
     while (this.me.t < T - 1e-5) {
       this.step(Math.min(1 / 60, T - this.me.t));
@@ -1023,11 +1060,11 @@ class Room {
 
   paint(P) {
     this.me.paint(P);
-    if (!this.foe.off) this.foe.b.paint(P);
+    if (!this.foe.off && !this.hide) this.foe.b.paint(P);
     this.S.paint(P);
   }
 
   get bodies() {
-    return this.foe.off ? [this.me] : [this.me, this.foe.b];
+    return this.foe.off || this.hide ? [this.me] : [this.me, this.foe.b];
   }
 }

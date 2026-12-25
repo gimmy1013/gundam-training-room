@@ -78,7 +78,7 @@ function autoView(D, t, R) {
     return { yaw: b.yaw + yaw, pitch: mix(.21, .13, q), dist: Math.max(near, D) / fit(a), c: c(s) };
   };
   if (kind === 'melee') return { yaw: b.yaw - 1.05, pitch: .12, dist: 68 * back(1.3), c: c(6) };
-  if (['beam', 'boom', 'shell', 'bits', 'volley'].includes(kind)) return side(82, 76, 0);
+  if (['beam', 'gun', 'boom', 'toss', 'shell', 'bits', 'volley'].includes(kind)) return side(82, 76, 0);
   if (kind === 'ray') {
     return t < .52 ? { yaw: b.yaw - .3, pitch: .03, dist: 50, c: [p[0], p[1] + 11, p[2]] } : side(100, 100, .1);
   }
@@ -92,6 +92,7 @@ function autoView(D, t, R) {
 
 // 把自動角度 want 和原本的角度 base 混在一起，want 沒了就慢慢放掉
 function blend(want, base, T, kind, real, snap) {
+  cam.kind = want?.fov ? kind : ''; // 正在用必殺自己指定的鏡頭
   const k = r => snap ? 1 : 1 - Math.exp(-real * r), v = cam.v, n = cam.now;
   if (want) {
     let g = cam.w < .02 ? 1 : k(kind === 'rush' ? 6 : 5);
@@ -117,6 +118,15 @@ function blend(want, base, T, kind, real, snap) {
   for (let i = 0; i < 3; i++) {
     cam.c[i] += (C[i] - cam.c[i]) * g;
   }
+}
+
+// 必殺的鏡頭有時候會站到標靶身體裡，或是被標靶擋住機體，這時候先不畫標靶
+function blocked(eye) {
+  const { me, foe } = app.room;
+  if (!cam.kind || foe.off) return false;
+  const v = sub3(foe.core, eye), to = sub3(me.core, eye), far = Math.hypot(...to), near = Math.hypot(...v);
+  const L = v.reduce((s, x, i) => s + x * to[i], 0) / far, side = Math.sqrt(Math.max(0, near * near - L * L));
+  return near < 13 || cam.kind !== 'rush' && L > 0 && L < Math.min(far, 45) && side < 6.5;
 }
 
 function viewPick(real, snap) {
@@ -242,7 +252,7 @@ const SC = {
 function draw() {
   const w = cv.clientWidth, h = cv.clientHeight, room = app.view === 'room';
   if (!w || !h || !app.unit) return;
-  const S = app.unit.stage, bodies = room ? app.room.bodies : [app.unit.body];
+  const S = app.unit.stage;
   const q = Math.min(devicePixelRatio || 1, 2) * app.res;
   gfx.resize(Math.max(2, Math.round(w * q)), Math.max(2, Math.round(h * q)));
   const asp = w / h, n = cam.now, f = 1 / Math.tan(n.fov / 2 * DEG), D = n.dist * n.fit, cp = Math.cos(n.pitch);
@@ -255,6 +265,8 @@ function draw() {
     }
   }
   const eye = [c[0] + d[0] * k, clamp(c[1] + d[1] * k, .8, room ? WALL - 4 : 1e4), c[2] + d[2] * k];
+  if (room) app.room.hide = blocked(eye);
+  const bodies = room ? app.room.bodies : [app.unit.body];
   const V = look(eye, c), N = 1, F = 1400;
   mul(SC.VP, new Float32Array([f / asp, 0, 0, 0, 0, f, 0, 0, 0, 0, (F + N) / (N - F), -1, 0, 0, 2 * F * N / (N - F),
       0]), V);

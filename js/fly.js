@@ -1,5 +1,5 @@
 /* ---------- 自己會飛的小模型 ----------
-   實彈從砲口直直飛到目標；龍騎兵從翅膀上出發，停在標靶旁邊開幾槍，打完就消失。
+   實彈從砲口直直飛到目標；迴旋鏢飛出去繞一圈回到手上；龍騎兵從翅膀上出發，停在標靶旁邊開幾槍，打完就消失。
    它們各有自己的骨架和特效，放在場地（Stage）裡，不屬於機體。模型在資料檔的 props。 */
 class Small {
   constructor(S, H, no) {
@@ -82,6 +82,62 @@ class Shell extends Small {
     else {
       this.go(this.p.map((v, i) => v + (g[i] - v) * d / L));
     }
+  }
+}
+
+/* ---------- 迴旋鏢：丟出去打中目標，再繞回來，手上那一支先收起來 ---------- */
+class Toss extends Small {
+  // me 誰丟的、W 武器、i 第幾支、goal() 目標現在的位置、hit(位置) 飛到了
+  constructor(me, W, i, goal, hit) {
+    const B = W.toss;
+    super(me.S, me.H, B.model);
+    const hand = this.hand = () => me.node(W.from[i]), a = hand(), g = goal(), y = me.yaw;
+    const L = Math.hypot(g[0] - a[0], g[2] - a[2]), left = (a[0] - me.pos[0]) * Math.cos(y) - (a[2] - me.pos[2]) * Math.sin(y);
+    Object.assign(this, { me, B, goal, hit, a, t: 0, pts: [], done: false });
+    this.go = Math.max(.4, L * GU / (W.speed * 60)); // 資料表的速度：每 1/60 秒飛多少
+    this.all = this.go * 2.38;
+    this.side = (left < 0 ? -9 : 9) * clamp(L / 60, .4, 2.4); // 左手丟的往左繞
+    this.dir = norm([g[0] - a[0], 0, g[2] - a[2]]);
+    this.part = me.rig.ix.get(B.parts[i]);
+    me.out.set(this.part, this);
+    me.rig.hidden.add(this.part);
+    this.turn(a);
+    this.lights('_global');
+  }
+
+  // 平平地轉，中心在 p
+  turn(p) {
+    const q = -this.t * TAU * 3.4, c = Math.cos(q), s = Math.sin(q), [x, y, z] = this.B.pivot;
+    this.put([p[0] - c * x - s * z, p[1] - y, p[2] + s * x - c * z], [s, 0, c], [0, 1, 0]);
+    this.p = p;
+  }
+
+  step(dt) {
+    const { S, B } = this, u = (this.t += dt) / this.all, k = this.go / this.all;
+    if (u >= 1) {
+      this.dead = true;
+      return;
+    }
+    if (!this.done) this.b = this.goal();
+    const s = u < k ? 1 - Math.pow(1 - u / k, 1.7) : 1 - Math.pow((u - k) / (1 - k), 1.5);
+    const home = u < k ? this.a : this.hand(), w = Math.sin(u * TAU) * this.side;
+    this.turn([mix(home[0], this.b[0], s) + this.dir[2] * w, mix(home[1], this.b[1], s) + Math.sin(u * Math.PI) * 1.5,
+      mix(home[2], this.b[2], s) - this.dir[0] * w]);
+    this.pts.unshift({ a: this.p, b: at(this.root, ...B.tip), t: S.time, g: 1 });
+    if (this.pts.length > 40) this.pts.length = 40;
+    if (!this.done && u >= k) {
+      this.done = true;
+      this.hit(this.b);
+    }
+  }
+
+  free() {
+    super.free();
+    if (this.me.out.get(this.part) === this) this.me.regain(this.part);
+  }
+
+  paint(P) {
+    P.trail({ pts: this.pts, life: .16, fade: .8 }, this.B.trail, this.S.time, .55);
   }
 }
 

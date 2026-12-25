@@ -39,7 +39,7 @@ const input = {
     if (n === '0') {
       hud.spot();
     }
-    else if (n && c && app.room.arms[n - 1]) {
+    else if (n && c && app.room.arms.some(w => w.slot === n - 1)) {
       c.pick = n - 1;
     }
     else if (k === 'KeyJ') {
@@ -255,14 +255,14 @@ const hud = {
   slots() {
     const L = $('#arms'), R = app.room;
     L.replaceChildren();
-    this.arms = R.arms.map((W, i) => {
+    this.arms = R.arms.map(W => {
       const li = el('li'), b = el('button', 'arm' + (W.type === '必殺' ? ' sp' : ''));
       const n = el('span', 'cnt num'), bar = el('i');
       b.type = 'button';
       b.title = W.name + '　威力 ' + num(W.power) + '　射程 ' + num(W.range);
-      b.append(el('span', 'no', i + 1), el('b', '', W.short || W.name), n, bar);
+      b.append(el('span', 'no', W.slot + 1), el('b', '', W.short || W.name), n, bar);
       b.addEventListener('click', () => {
-        R.cmd.pick = i;
+        R.cmd.pick = W.slot;
       });
       li.append(b);
       L.append(li);
@@ -329,10 +329,10 @@ const hud = {
       put($('#dist'), 'text', num(R.gap * GU) + (far ? '　太遠' : ''));
     }
     // 武裝
-    this.arms.forEach((a, i) => {
+    this.arms.forEach(a => {
       const { W } = a, m = R.mag(W), sp = W.type === '必殺', all = !W.ammo || sp;
       const load = m.cool > 0 && W.cool ? 1 - m.cool / (W.cool / 60) : !all && m.n < W.ammo ? m.t / W.reload : 1;
-      put(a.b, '.on', sp ? R.W === W && ['act', 'chase'].includes(R.state) : R.slot[R.me.form] === i);
+      put(a.b, '.on', sp ? R.W === W && ['act', 'chase'].includes(R.state) : W === R.weapon);
       put(a.b, '.empty', !all && m.n <= 0);
       put(a.n, 'text', all ? '' : R.opt.ammo ? '∞' : m.n + ' / ' + W.ammo);
       put(a.bar, 'transform', `scaleX(${clamp(load, 0, 1).toFixed(3)})`);

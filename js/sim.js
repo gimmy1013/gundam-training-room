@@ -18,28 +18,28 @@ const IDLE = { id: 'idle', variant: '', seq: [P('wait_01', { fade: .18 })], loop
 
 // 射擊武器在四種狀態下的動作。有些武器只有站著的動作，沒有的就不列
 const shots = (m, acts, run, fast) => {
-  const id = m.act, r = m.rate;
+  const id = m.act, r = m.rate, n = m.kind === 'gun' ? 3 : 1; // 機關槍連打三輪
   const own = { stay: '_stay', run: '_run_forward', jump: '_jump', dash: '_dash_forward' };
   const all = {
-    stay: ['站立', [P(id + '_stay', { r })]],
+    stay: ['站立', [P(id + '_stay', { r, n })]],
     run: [
       '奔跑',
       [
-        P('run_forward', { r: 1.26, to: 16, v: [0, run] }), P(id + '_run_forward', { r, v: [0, run] }),
+        P('run_forward', { r: 1.26, to: 16, v: [0, run] }), P(id + '_run_forward', { r, n, v: [0, run] }),
             P('run_forward', { r: 1.26, to: 14, v: [0, run * .5] })
       ]
     ],
     jump: [
       '跳躍',
       [
-        P('jump_01', { r: 2.4, y: [0, 3, 'in'] }), P(id + '_jump', { r, y: [3, 15, 'out'] }),
+        P('jump_01', { r: 2.4, y: [0, 3, 'in'] }), P(id + '_jump', { r, n, y: [3, 15, 'out'] }),
             P('jump_02', { n: 2, r: 1.1, y: [15, 0, 'in'] }), P('jump_03', { r: 2 })
       ]
     ],
     dash: [
       '衝刺',
       [
-        P('boost_forward_01', { r: 3.12, v: [0, fast] }), P(id + '_dash_forward', { r, v: [0, fast] }),
+        P('boost_forward_01', { r: 3.12, v: [0, fast] }), P(id + '_dash_forward', { r, n, v: [0, fast] }),
             P('boost_forward_02', { v: [0, fast] }), P('boost_forward_03', { r: 2, v: [0, 0] })
       ]
     ]
@@ -69,15 +69,17 @@ const blades = (m, acts, fast) => {
   return v;
 };
 
-// 一個形態的四組武裝：資料表的數值加上 unit.js 的設定
+// 一個形態的武裝：資料表的數值加上 unit.js 的設定。最多四組，有些形態第三組是空的（unit.js 寫 null）
 function arsenal(H, U, k) {
   const I = H.info[k], acts = H.forms[k].acts, run = I.move * RUN, fast = I.dash * BOOST;
   return U.forms[k].weapons.map((w, i) => {
+    if (!w) return null;
     const m = { ...I.weapons[i], hold: I.hold[i], from: I.from[i], ...w, slot: i, form: k, gid: k + (i + 1) };
     if (m.bits) m.bits = { ...I.weapons[i].bits, ...m.bits };
+    if (['shell', 'volley'].includes(w.kind)) m.shell ??= '2096'; // 資料表沒寫是哪一種砲彈的，用遊戲裡共用的那一種
     m.v = w.v || (w.kind === 'melee' ? blades(m, acts, fast) : shots(m, acts, run, fast));
     return m;
-  });
+  }).filter(Boolean);
 }
 
 // 每台機體都有的基本動作，缺的就不列
@@ -401,6 +403,7 @@ class Body {
     this.w = 1;
     this.wd = 1e-3;
     this.boom = null; // 飛在外面的武器
+    this.out = new Map(); // 丟出去還沒飛回來的零件：哪一個節點、哪一支迴旋鏢
     this.gate = 0; // 時間先停在這裡，等放出去的東西打中
     this.guard = false;
     this.onHit = null; // 動作播到「打出去」那一格時呼叫
@@ -431,7 +434,8 @@ class Body {
     // 龍騎兵收在身上是哪幾個零件
     const B = this.arms[k].find(w => w.bits)?.bits;
     this.away.clear();
-    this.seats = B ? B.seat.map(x => [x[1], (B.twin || '') + x[1]].map(p => r.ix.get(p.toLowerCase()))) : [];
+    this.seats = B ? B.seat.map(x => [x[1], B.twin + x[1], x[1].replace('FUNNEL', B.twin)].map(p => r.ix.get(p.toLowerCase()))
+        .filter(n => n !== undefined)) : [];
     if (old && old !== r) {
       // 兩種形態的骨架不同，把共有的關節姿勢帶過去，銜接才不會跳
       r.cur.set(r.bind);
@@ -482,6 +486,9 @@ class Body {
       r.hidden.add(r.ix.get(p));
     }
     if (this.boom) r.hidden.add(this.boom.node);
+    for (const n of this.out.keys()) {
+      r.hidden.add(n);
+    }
     for (const i of this.away.keys()) {
       this.seats[i].forEach(n => r.hidden.add(n));
     }
@@ -510,13 +517,19 @@ class Body {
   // 飛在外面的都不算了
   tidy() {
     this.boom = null;
+    this.out.clear();
     this.away.clear();
   }
 
-  // 變形前把龍騎兵收掉
+  // 變形前把飛在外面的都收掉
   recall() {
+    if (this.boom) this.catchIt();
     for (const x of this.away.values()) {
       x?.quit();
+    }
+    for (const [n, x] of this.out) {
+      x.dead = true;
+      this.regain(n);
     }
   }
 
@@ -656,7 +669,7 @@ class Body {
     }
     else if (ev.k === 'v') {
       const n = r.byId.get(e[2]);
-      if (this.boom && this.boom.node === n) return;
+      if (this.boom && this.boom.node === n || this.out.has(n)) return;
       if (e[3] && [...this.away.keys()].some(i => this.seats[i].includes(n))) return;
       if (e[3]) {
         r.hidden.delete(n);
@@ -771,7 +784,14 @@ class Body {
     const n = this.boom.node;
     this.boom.fx?.stop();
     this.boom = null;
-    if (this.grip.some(p => this.rig.ix.get(p.toLowerCase()) === n)) this.rig.hidden.delete(n);
+    this.regain(n);
+  }
+
+  // 飛回來的零件重新出現，手上已經換成別的武器就不顯示
+  regain(n) {
+    const r = this.rig, name = r.names[n]?.toLowerCase();
+    this.out.delete(n);
+    if (this.grip.some(p => p.toLowerCase() === name)) r.hidden.delete(n);
   }
 
   fly() {
@@ -801,7 +821,7 @@ class Body {
 
   // 有刀光或丟出去的武器時，要用更細的時間步，弧線才會圓
   get fine() {
-    return !!(this.item?.trail || this.boom);
+    return !!(this.item?.trail || this.boom || this.out.size);
   }
 
   paint(P) {
