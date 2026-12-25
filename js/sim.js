@@ -57,6 +57,7 @@ const blades = (m, acts, fast) => {
   for (let i = 1; acts[id + '_stay0' + i]; i++) {
     seq.push(P(id + '_stay0' + i, { r, fade: i > 1 ? .06 : .1, trail }));
   }
+  if (!seq.length) seq.push(P(id + '_stay', { r, trail })); // 只有一下，不能連段
   const v = { stay: [m.combo, seq] };
   if (acts[id + '_dash01']) {
     v.dash = [

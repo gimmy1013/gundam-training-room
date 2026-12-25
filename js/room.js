@@ -868,7 +868,8 @@ class Room {
   }
 
   slash(W) {
-    const b = this.me, acts = b.rig.acts, name = n => W.act + '_stay0' + n, d = this.gap;
+    const b = this.me, acts = b.rig.acts, one = !acts[W.act + '_stay01'], d = this.gap; // one：只有一下，不能連段
+    const name = n => W.act + (one ? '_stay' : '_stay0' + n), last = n => one || !acts[name(n + 1)];
     const see = this.lock && !this.foe.off && !this.foe.safe;
     this.hop = null;
     let n = 1;
@@ -882,14 +883,14 @@ class Room {
         this.open = false;
         this.combo = null;
         this.chase = { W, t: 0, r: own ? W.rate : 1, loop: pre + '2', then: hit => own && hit ? this.cut(W, W.act + '_dash03', 0, false) :
-            this.cut(W, name(1), 1, !acts[name(2)]) };
+            this.cut(W, name(1), 1, last(1)) };
         b.start({ id: pre + '1', variant: 'c', seq: [P(pre + '1', { r: own ? W.rate : 3.12, trail: W.trail })],
             hold: W.hold });
         return;
       }
       if (see && d > W.range / GU) this.toFar(W);
     }
-    this.cut(W, name(n), n, !acts[name(n + 1)]);
+    this.cut(W, name(n), n, last(n));
   }
 
   // 有次數限制的格鬥武器，一套連段算一次
@@ -1066,7 +1067,8 @@ class Room {
       if (this.state !== 'act' && this.state !== 'show') this.caught = false;
       return;
     }
-    if (foe.off || foe.safe && this.state !== 'free' || Math.abs(a[1] - b[1]) > 14) return;
+    const shove = this.me.def.W?.shove; // 飛踢：倒地的標靶也一起推走
+    if (foe.off || foe.safe && this.state !== 'free' && !shove || Math.abs(a[1] - b[1]) > 14) return;
     let dx = b[0] - a[0], dz = b[2] - a[2], d = Math.hypot(dx, dz);
     if (d >= TOUCH) return;
     if (d < .01) {
@@ -1077,7 +1079,7 @@ class Room {
     const k = (TOUCH - Math.hypot(b[0] - a[0], b[2] - a[2])) / d;
     b[0] = clamp(b[0] + dx * k, -EDGE, EDGE);
     b[2] = clamp(b[2] + dz * k, -EDGE, EDGE);
-    if (foe.safe) { // 倒地的標靶推不動，換玩家停下來
+    if (foe.safe && !shove) { // 倒地的標靶推不動，換玩家停下來
       b[0] -= dx * k;
       b[2] -= dz * k;
     }
