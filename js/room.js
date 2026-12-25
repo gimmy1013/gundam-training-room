@@ -163,6 +163,10 @@ class Room {
       if (k === 6 && this.W?.kind === 'bits') this.launch(this.W);
       if (k === 2 || k === 3) this.open = true;
     };
+    body.onLeave = (i, o) => {
+      const W = this.arms.find(w => w.bits);
+      this.launch({ ...W, bits: { ...W.bits, ...o }, show: 1 }, i);
+    };
     body.sight = () => this.aim(this.W)?.p;
     this.place();
   }
@@ -304,22 +308,18 @@ class Room {
     else if (W.kind === 'gun') {
       if (W.ammo && !this.mag(W).n && !this.opt.ammo && this.mode === 'free') return; // 打到一半沒子彈了
       this.spend(W);
-      const p = T.map(v => v + (rnd() - .5) * 6), s = W.size / GU;
-      for (const n of this.barrels(W, ev)) {
-        const a = me.tip(n)();
-        S.bullet(a, p, W.light || [1, .8, .45]);
-        S.shine(a, W.light || [1, .8, .45], .5);
-      }
-      if (!A.ok) return;
-      S.add(H, W.hit, aim(p, sub3(p, me.core), [s, s, s]));
-      S.shine(p, W.light || [1, .8, .45], .7);
-      this.land(W, W.power, W.down);
+      this.spray(W, ev, A, W);
+      if (A.ok) this.land(W, W.power, W.down);
     }
     else if (W.kind === 'volley') {
       if (ev.I.launch) return this.lob(W, A);
       const hit = () => A.ok && this.land(W, W.power / W.cuts, 0, last, true), s = W.size / GU;
       let fly = false;
       for (const g of ev.I.fire) {
+        if (g.gun) {
+          this.spray(W, ev, A, g);
+          continue;
+        }
         if (!g.shell) {
           this.beams(W, ev, A, { open: .1, ...g });
           continue;
@@ -408,6 +408,19 @@ class Room {
     return [g.from[this.me.p.cuts.filter(e => e.I === ev.I).indexOf(ev) % g.from.length]];
   }
 
+  // 機關槍的一發，每發都稍微打散
+  spray(W, ev, A, g) {
+    const { S, me } = this, c = g.light || [1, .8, .45], s = (g.size ?? W.size) / GU, p = A.p.map(v => v + (rnd() - .5) * 6);
+    for (const n of this.barrels(g, ev)) {
+      const a = me.tip(n)();
+      S.bullet(a, p, c);
+      S.shine(a, c, .5);
+    }
+    if (!A.ok) return;
+    S.add(me.H, g.hit || W.hit, aim(p, sub3(p, me.core), [s, s, s]));
+    S.shine(p, c, .7);
+  }
+
   // g 裡的每個砲口各打一道光束，still 是後座力大，光束不跟著槍口動。打中時每一道呼叫一次 each
   beams(W, ev, A, g, each) {
     const { S, me } = this, { H } = me, T = A.p, tips = this.barrels(g, ev).map(n => me.tip(n));
@@ -428,11 +441,11 @@ class Room {
     }
   }
 
-  // 放出下一具龍騎兵，停在標靶旁邊自己開火
-  launch(W) {
-    const { S, me, foe } = this, i = me.seat;
+  // 放出下一具龍騎兵，停在標靶旁邊自己開火。show：必殺途中放的，威力已經算在必殺裡
+  launch(W, i = this.me.seat) {
+    const { S, me, foe } = this;
     if (i < 0) return;
-    this.spend(W);
+    if (!W.show) this.spend(W);
     const A = this.aim(W), see = !foe.off && (A.ok || this.lock), s = W.size / GU;
     const T = A.p.map((v, i) => i === 1 ? Math.max(9, v) : clamp(v, -EDGE, EDGE)), goal = () => see ? foe.core : T;
     const bit = new Bit(me, W, i, goal, () => {
@@ -443,7 +456,7 @@ class Room {
       const f = S.add(me.H, W.hit, aim(g, D, [s, s, s]));
       if (f) f.dim *= .45; // 好幾具會同時打中
       S.shine(g, c, 1);
-      this.land(W, W.power, W.down);
+      if (!W.show) this.land(W, W.power, W.down);
     });
     S.small.push(bit);
     me.leave(i, bit);
@@ -537,7 +550,7 @@ class Room {
           m.t = 0;
         }
       }
-      if (W.bits && b.away.size > W.ammo - m.n) { // 裝填好一具，翅膀上就回來一具，還在飛的不算
+      if (W.bits && b.away.size > W.ammo - m.n && !b.item?.swarm) { // 裝填好一具，翅膀上就回來一具，還在飛的不算
         const all = [...b.away.keys()], i = W.bits.chain ? Math.max(...all) : all.find(i => !b.away.get(i));
         if (i !== undefined && !b.away.get(i)) b.home(i);
       }
@@ -1038,6 +1051,7 @@ class Room {
       this.def = IDLE;
       b.pos[1] = 0;
       if (def.next && def.next !== b.form) b.setForm(def.next);
+      if (def.W?.kind === 'volley') b.tidy(); // 必殺途中放出去的龍騎兵收回來
       if (def.W?.roam) b.settle(true);
       b.start(b.pos[1] ? LOOP('jump_02') : IDLE);
       this.tell('done', def);

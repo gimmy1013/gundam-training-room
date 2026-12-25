@@ -426,6 +426,7 @@ class Body {
     this.gate = 0; // 時間先停在這裡，等放出去的東西打中
     this.guard = false;
     this.onHit = null; // 動作播到「打出去」那一格時呼叫
+    this.onLeave = null; // 必殺途中龍騎兵離開機體時呼叫
     this.sight = null; // 瞄準哪一點
     this.setForm(Object.keys(H.forms)[0]);
     this.start(IDLE, true);
@@ -450,11 +451,11 @@ class Body {
     const old = this.rig, r = this.rigs[k], held = new Set([...this.held[this.form] || [], ...this.held[k]]);
     this.form = k;
     this.rig = r;
-    // 龍騎兵收在身上是哪幾個零件
+    // 龍騎兵收在身上是哪幾個零件。twin 是收起來那一份的名稱開頭，有 # 的話換成第幾具
     const B = this.arms[k].find(w => w.bits)?.bits;
     this.away.clear();
-    this.seats = B ? B.seat.map(x => [x[1], B.twin + x[1], x[1].replace('FUNNEL', B.twin)].map(p => r.ix.get(p.toLowerCase()))
-        .filter(n => n !== undefined)) : [];
+    this.seats = B ? B.seat.map(x => [x[1], B.twin + x[1], x[1].replace('FUNNEL', B.twin), B.twin.replace('#', x[1].slice(6))]
+        .map(p => r.ix.get(p.toLowerCase())).filter(n => n !== undefined)) : [];
     if (old && old !== r) {
       // 兩種形態的骨架不同，把共有的關節姿勢帶過去，銜接才不會跳
       r.cur.set(r.bind);
@@ -701,6 +702,8 @@ class Body {
       }
       else {
         r.hidden.add(n);
+        const i = ev.I.swarm ? this.seats.findIndex((s, i) => s.includes(n) && !this.away.has(i)) : -1;
+        if (i >= 0) this.onLeave?.(i, ev.I.swarm);
       }
     }
     else if (ev.k === 's') {
