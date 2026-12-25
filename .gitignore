@@ -1,0 +1,11 @@
+# 轉檔工具只留在本機
+tools/
+
+# 系統和編輯器產生的檔案
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+.claude/
+*.log

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>無限正義鋼彈 3D 展示</title>
+<meta name="description" content="可以旋轉的無限正義鋼彈 3D 模型，兩種形態、八組武裝，招式和特效都能播放。">
+<meta name="theme-color" content="#0d1315">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main class="app">
+
+  <section class="stage" aria-label="3D 展示">
+    <canvas id="cv" tabindex="0" role="img" aria-label="無限正義鋼彈的 3D 模型，拖曳或按方向鍵可以旋轉"></canvas>
+    <header class="name">
+      <h1>無限正義鋼彈</h1>
+      <p lang="en">Infinite Justice Gundam</p>
+    </header>
+    <div class="tools" role="group" aria-label="顯示設定">
+      <button type="button" id="fx" aria-pressed="true">特效</button>
+      <button type="button" id="auto" aria-pressed="true">自動運鏡</button>
+      <button type="button" id="spin" aria-pressed="false">自動旋轉</button>
+      <button type="button" id="home">重設視角</button>
+    </div>
+    <p id="now" class="now" aria-live="polite">待機</p>
+    <p class="hint">拖曳旋轉，滾輪縮放。按 1–4 出招，再按一次換動作，F 切換形態。</p>
+    <p id="load" class="load" role="status">載入模型中…</p>
+  </section>
+
+  <section class="bar" aria-label="播放控制">
+    <button type="button" id="play" class="play on" aria-label="暫停" title="暫停（空白鍵）">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M7 4.5v15l12.5-7.5z"/><path class="i-pause" d="M6 5h4.2v14H6zM13.8 5H18v14h-4.2z"/></svg>
+    </button>
+    <button type="button" id="again" title="重播（R）">重播</button>
+    <div class="tl">
+      <p class="pick">選一個招式開始播放</p>
+      <div id="marks" class="marks" aria-hidden="true"></div>
+      <input id="seek" type="range" min="0" max="1" step="0.001" value="0" disabled aria-label="招式時間軸">
+    </div>
+    <output id="time" class="time"></output>
+    <div id="speed" class="seg" role="group" aria-label="播放速度">
+      <button type="button" data-s="0.25" aria-pressed="false">0.25×</button>
+      <button type="button" data-s="0.5" aria-pressed="false">0.5×</button>
+      <button type="button" data-s="1" aria-pressed="true">1×</button>
+    </div>
+    <button type="button" id="loop" aria-pressed="false">循環</button>
+  </section>
+
+  <aside class="panel" aria-label="招式選單">
+    <div id="form" class="seg form" role="group" aria-label="形態">
+      <button type="button" data-f="A" aria-pressed="true">背包合體</button>
+      <button type="button" data-f="B" aria-pressed="false">背包分離</button>
+    </div>
+    <h2>武裝</h2>
+    <ol id="weapons" class="weapons"></ol>
+    <div class="h"><h2>基本動作</h2><button type="button" id="stand" title="回到待機（0）">回到待機</button></div>
+    <div id="basics" class="basics"></div>
+    <p class="foot">模型、動作與特效資料取自 SD 鋼彈 Online 的遊戲檔案，著作權屬原權利人。本頁沒有音效。</p>
+  </aside>
+
+</main>
+<script src="assets/pack.js"></script>
+<script src="js/core.js"></script>
+<script src="js/gl.js"></script>
+<script src="js/sim.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

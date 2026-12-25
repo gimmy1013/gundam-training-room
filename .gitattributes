@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.jpg binary
+*.png binary
+# 單行的大型資料檔，不需要逐行比對
+assets/pack.js -diff linguist-generated
