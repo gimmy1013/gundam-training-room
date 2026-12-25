@@ -341,6 +341,7 @@ class Room {
           return aim(a, D, [1 / GU, 1 / GU, L / 215]);
         }, { far: 1 });
         f.end = Math.max(...f.def.e.map(e => e.m ? e.life[1] : 0)); // 光柱沒了，旁邊的電光也一起停
+        f.light = W.light || [.75, 1, .42]; // 光柱照在地上的顏色
         f.ray = () => {
           const a = tip();
           return [a[0] + Math.sin(me.yaw) * 3, a[1], a[2] + Math.cos(me.yaw) * 3];
@@ -349,7 +350,7 @@ class Room {
       if (!A.ok) return;
       const s = W.size / GU, j = T.map((v, i) => v + (rnd() - .5) * [5, 5, 5][i]);
       S.add(H, W.hit, aim(j, sub3(T, me.core), [s, s, s]));
-      S.shine(T, [.85, 1, .6], 1.8);
+      S.shine(T, W.light || [.85, 1, .6], 1.8);
       this.land(W, W.power / W.cuts, last ? 1000 : 0, last);
     }
     else if (W.kind === 'toss') {
@@ -758,6 +759,12 @@ class Room {
         }
       }
     });
+    if (this.state === 'act' && this.W?.kind === 'ray') { // 持續照射的後座力很大，背後就是牆的話不能再退
+      const k = b.core, far = EDGE + 9;
+      for (const i of [0, 2]) {
+        b.pos[i] += clamp(k[i], -far, far) - k[i];
+      }
+    }
   }
 
   // i 是第幾格，不是陣列的位置：有些形態中間空一格

@@ -68,14 +68,15 @@ function autoView(D, t, R) {
   // 從側面看射擊：算出剛好放得下機體和標靶的距離 D，還有鏡頭要看兩台之間的哪一點 s
   const side = (near, far, turn) => {
     const yaw = mix(-2.6 + turn, -1.98 + turn * .6, q), A = Math.abs(Math.sin(yaw)), B = -Math.cos(yaw);
-    const L = clamp(R.gap, 30, far), me = b.rig.wide * .78, foe = R.foe.b.rig.wide; // 出招時翅膀會往後收
+    const slip = kind === 'ray' ? Math.max(0, (p[0] - b.core[0]) * sn + (p[2] - b.core[2]) * cs) : 0; // 後座力把機體往後推
+    const L = clamp(R.gap, 30, far) + slip, me = b.rig.wide * .78, foe = R.foe.b.rig.wide; // 出招時翅膀會往後收
     let K = Math.tan(15 * DEG) * a * .93, s = 0, D = 0;
     for (let i = 0; i < 4 && D < near; i++) {
       if (i) K = (s * A + me) / (near - s * B);
       s = (L * (A - K * B) + foe - me) / (2 * A);
       D = (s * (A + K * B) + me) / K;
     }
-    return { yaw: b.yaw + yaw, pitch: mix(.21, .13, q), dist: Math.max(near, D) / fit(a), c: c(s) };
+    return { yaw: b.yaw + yaw, pitch: mix(.21, .13, q), dist: Math.max(near, D) / fit(a), c: c(s - slip) };
   };
   if (kind === 'melee') return { yaw: b.yaw - 1.05, pitch: .12, dist: 68 * back(1.3), c: c(6) };
   if (['beam', 'gun', 'boom', 'toss', 'shell', 'bits', 'volley'].includes(kind)) return side(82, 76, 0);

@@ -351,7 +351,7 @@ class Stage {
     for (const f of this.fx) {
       if (f.ray && f.on && f.age < 7) {
         const a = f.ray();
-        L.push([a, [.75, 1, .42], 2.4, 9]);
+        L.push([a, f.light, 2.4, 9]);
       }
     }
     for (const f of this.flash) {
