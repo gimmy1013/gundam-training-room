@@ -881,8 +881,8 @@ class Room {
   }
 
   slash(W) {
-    const b = this.me, acts = b.rig.acts, one = !acts[W.act + '_stay01'], d = this.gap; // one：只有一下，不能連段
-    const name = n => W.act + (one ? '_stay' : '_stay0' + n), last = n => one || !acts[name(n + 1)];
+    const b = this.me, acts = b.rig.acts, one = !acts[W.act + W.step + 1], d = this.gap; // one：只有一下，不能連段
+    const name = n => W.act + (one ? '_stay' : W.step + n), last = n => one || !acts[name(n + 1)];
     const see = this.lock && !this.foe.off && !this.foe.safe;
     this.hop = null;
     let n = 1;

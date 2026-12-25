@@ -53,9 +53,9 @@ const shots = (m, acts, run, fast) => {
 
 // 格鬥武器：站著連續攻擊，有衝刺動作的再加一招衝刺斬
 const blades = (m, acts, fast) => {
-  const id = m.act, r = m.rate, trail = m.trail || 0, seq = [];
-  for (let i = 1; acts[id + '_stay0' + i]; i++) {
-    seq.push(P(id + '_stay0' + i, { r, fade: i > 1 ? .06 : .1, trail }));
+  const id = m.act, cut = id + m.step, r = m.rate, trail = m.trail || 0, seq = [];
+  for (let i = 1; acts[cut + i]; i++) {
+    seq.push(P(cut + i, { r, fade: i > 1 ? .06 : .1, trail }));
   }
   if (!seq.length) seq.push(P(id + '_stay', { r, trail })); // 只有一下，不能連段
   const v = { stay: [m.combo, seq] };
@@ -79,6 +79,7 @@ function arsenal(H, U, k) {
     const m = { ...I.weapons[i], hold: I.hold[i], from: I.from[i], ...w, slot: i, form: k, gid: k + (i + 1) };
     if (m.bits) m.bits = { ...I.weapons[i].bits, ...m.bits };
     if (['shell', 'volley'].includes(w.kind)) m.shell ??= '2096'; // 資料表沒寫是哪一種砲彈的，用遊戲裡共用的那一種
+    m.step ??= '_stay0'; // 連段每一刀的動作名稱，後面接第幾刀
     m.v = w.v || { ...(w.kind === 'melee' ? blades(m, acts, fast) : shots(m, acts, run, fast)), ...w.more };
     return m;
   }).filter(Boolean);
@@ -553,11 +554,12 @@ class Body {
     }
   }
 
-  // 必殺的背景特效：留在機體旁邊，這套動作結束就收掉。位置是往右、往上、往前多遠
-  back([no, size, [r, u, f] = [0, 0, 0]]) {
+  // 必殺的背景特效：留在機體旁邊，這套動作結束就收掉。位置是往右、往上、往前多遠，flat 是像看板一樣正對機體前方
+  back([no, size, [r, u, f] = [0, 0, 0], flat]) {
     const y = this.yaw, s = size / GU, X = [-Math.sin(y), 0, -Math.cos(y)], Z = [Math.cos(y), 0, -Math.sin(y)];
     const p = this.pos.map((v, i) => v + (-Z[i] * r - X[i] * f + (i === 1 ? u : 0)) / GU);
-    const x = this.S.add(this.H, no, new Float32Array([...X.map(v => v * s), 0, 0, s, 0, 0, ...Z.map(v => v * s), 0,
+    const [A, B] = flat ? [Z, X.map(v => -v)] : [X, Z];
+    const x = this.S.add(this.H, no, new Float32Array([...A.map(v => v * s), 0, 0, s, 0, 0, ...B.map(v => v * s), 0,
         ...p, 1]));
     if (x) this.backs.push(x);
   }

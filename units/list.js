@@ -5,6 +5,7 @@ ROSTER([
   { id: '15043', name: '強襲自由鋼彈', en: 'Strike Freedom Gundam', ready: true },
   { id: '16027', name: '命運鋼彈', en: 'Destiny Gundam', ready: true },
   { id: '15017', name: '正義鋼彈', en: 'Justice Gundam', ready: true },
+  { id: '15019', name: '自由鋼彈', en: 'Freedom Gundam', ready: true },
   { id: '11063', name: '新安洲', en: 'Sinanju', ready: true },
   { id: '10073', name: '獨角獸鋼彈（NT-D）', en: 'Unicorn Gundam (NT-D)', ready: true },
   { id: '22009', name: '能天使鋼彈', en: 'Gundam Exia', ready: true },
