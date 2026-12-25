@@ -238,7 +238,9 @@ const hud = {
       press(b, b.dataset.a === u.room.foe.act);
     }
     $('#foe').textContent = u.room.foe.b.U.name;
-    $('.pads [data-do="change"]').hidden = !u.U.change;
+    for (const e of $$('.pads [data-do="change"], [data-need="change"]')) { // 有的機體不會變形
+      e.hidden = !u.U.change;
+    }
   },
 
   fresh() {

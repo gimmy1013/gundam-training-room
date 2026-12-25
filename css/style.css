@@ -375,9 +375,9 @@ input[type="range"]:disabled::-moz-range-thumb { visibility: hidden; }
   .deck { bottom: 18px; width: calc(100% - 20px); }
   .touch-on .deck { bottom: 212px; }
   .touch-on .note { bottom: 312px; }
-  .arm { grid-template-columns: minmax(0, 1fr); min-height: 54px; padding: 5px 7px 8px; }
+  .arm { grid-template-columns: minmax(0, 1fr); min-height: 54px; padding: 5px 5px 8px 6px; }
   .arm .no { display: none; }
-  .arm b { font-size: 14px; }
+  .arm b { font-size: min(14px, 3.6vw); }
 
   .bar { position: sticky; top: max(46vh, 270px); top: max(46svh, 270px); z-index: 2; flex-wrap: wrap; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
   .tl { order: 5; flex-basis: calc(100% - 100px); }

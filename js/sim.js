@@ -233,6 +233,7 @@ class Plan {
 /* ---------- 場地：不屬於任何一台機體的特效、光束、閃光、聲音 ---------- */
 const DIM = { '0915': .26, '0344': .5, '0334': .5, '0081': .45, '0270': .55, '0290': .55, '0202': .5, '0152': .6,
     '0450': .6, '0424': .45, '0163': .3, '0132': .5, '0446': .06, '0433': .4, '1328': .7 }; // 太亮的特效調暗
+const dimOf = (H, no) => H.dim?.[no] ?? DIM[no] ?? 1; // 機體的 unit.js 也可以自己寫 dim
 const local = e => TRS([e[5], e[6], e[7]], eulerQ(e[11], e[12], e[13]), [e[8], e[9], e[10]]);
 // 特效用的模型往前伸多長
 const depth = (H, id) => {
@@ -269,7 +270,7 @@ class Stage {
   add(H, no, M, o) {
     if (!H.fx[no]) return null;
     const f = new Fx(H, no, typeof M === 'function' ? M : () => M, o || {});
-    f.dim = DIM[no] ?? 1;
+    f.dim = dimOf(H, no);
     this.fx.push(f);
     return f;
   }
@@ -392,6 +393,7 @@ class Body {
   constructor(H, U, stage) {
     this.H = H;
     this.U = U;
+    H.dim = U.dim;
     this.S = stage;
     this.rigs = {};
     this.arms = {};
@@ -483,7 +485,7 @@ class Body {
         { show: () => r.vis[n] && (!shield || this.guard) });
     f.place = place;
     f.node = n;
-    f.dim = DIM[f.no] ?? 1;
+    f.dim = dimOf(this.H, f.no);
     if (!always) f.slot = e[2];
     this.fx.push(f);
     return f;
