@@ -317,10 +317,21 @@ class Room {
     }
     else if (W.kind === 'volley') {
       if (ev.I.launch) return this.lob(W, A);
+      const hit = () => A.ok && this.land(W, W.power / W.cuts, 0, last, true), s = W.size / GU;
+      let fly = false;
       for (const g of ev.I.fire) {
-        this.beams(W, ev, A, { open: .1, ...g });
+        if (!g.shell) {
+          this.beams(W, ev, A, { open: .1, ...g });
+          continue;
+        }
+        fly = true; // 實彈飛到了才算打中
+        S.small.push(new Shell(S, H, g.shell, me.node(g.from[0]), () => A.ok ? foe.core : T, W.speed * 60 / GU, (p, d) => {
+          S.add(H, W.hit, aim(p, d, [s, s, s]));
+          S.shine(p, [1, .75, .45], 2);
+          hit();
+        }));
       }
-      if (A.ok) this.land(W, W.power / W.cuts, 0, last, true);
+      if (!fly) hit();
     }
     else if (W.kind === 'shell') {
       this.spend(W);
@@ -982,7 +993,7 @@ class Room {
     b.grip = def.hold || b.info.hold[0];
     b.start(def, true);
     const h = b.p.shots[0], far = b.p.at(b.p.dur)[2];
-    this.back = far > EDGE / 2 ? far / -2 : 0; // 會衝很遠的招式往後退一點再開始，才不會衝出牆外
+    this.back = W && far > EDGE - FAR ? far / -2 : 0; // 會衝很遠的招式往後退一點再開始，才不會衝出牆外
     b.pos[2] = this.back;
     const z = this.back + (h === undefined ? 0 : b.p.at(h)[2]);
     this.foe.off = !W;

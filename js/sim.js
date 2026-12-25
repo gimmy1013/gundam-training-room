@@ -140,7 +140,8 @@ class Plan {
     this.ev = [];
     let t = 0;
     for (const it of def.seq) {
-      const A = rig.acts[it.c], C = rig.clip(it.c), a = it.from || 0, b = it.to ?? C.n, N = it.n || 1;
+      const A = rig.acts[it.c], C = rig.clip(it.c), a = it.from || 0, N = it.n || 1;
+      const b = Math.min(it.to ?? C.n, C.n); // 有的機體跑一圈的格數比較少
       // T 播到每一格要幾秒、K 每一格的倍率、st 每一格往前踏多少（遊戲單位）
       const T = new Float32Array(C.n + 2), K = new Float32Array(C.n + 1), st = [];
       let k = 1, flat = true;
@@ -231,7 +232,7 @@ class Plan {
 
 /* ---------- 場地：不屬於任何一台機體的特效、光束、閃光、聲音 ---------- */
 const DIM = { '0915': .26, '0344': .5, '0334': .5, '0081': .45, '0270': .55, '0290': .55, '0202': .5, '0152': .6,
-    '0450': .6, '0424': .45, '0163': .3, '0132': .5, '0446': .06, '0433': .4 }; // 太亮的特效調暗
+    '0450': .6, '0424': .45, '0163': .3, '0132': .5, '0446': .06, '0433': .4, '1328': .7 }; // 太亮的特效調暗
 const local = e => TRS([e[5], e[6], e[7]], eulerQ(e[11], e[12], e[13]), [e[8], e[9], e[10]]);
 // 特效用的模型往前伸多長
 const depth = (H, id) => {

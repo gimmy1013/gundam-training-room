@@ -32,18 +32,18 @@ const fit = a => Math.max(1, 1.16 / a);
 const eyeLevel = b => 9.4 + b.pos[1] * .92 + (b.core[1] - b.pos[1] - 9) * .55;
 
 // 必殺動作自己指定的鏡頭：站在哪裡、看哪裡（往右、往上、往前，遊戲單位）、繞著機體轉到幾度，
-// 後面跟著每 1/60 秒靠近多少。換下一段時從當時的位置接著走。
+// 後面跟著每 1/60 秒靠近多少；最後面加 1 的，看的地方也一起反方向轉。換下一段時從當時的位置接著走。
 function staged(p, t) {
   const rate = k => k < 1 ? -60 * Math.log(1 - k) : 1e3;
   let v, g, r, t0;
   const now = u => v.map((x, i) => g[i] + (x - g[i]) * Math.exp(-r[i] * u));
   for (const I of p.items) {
     if (!I.cam || I.i || I.t0 > t) continue;
-    const [eye, k, see, turn, q] = I.cam;
+    const [eye, k, see, turn, q, all = 0] = I.cam;
     if (v) v = now(I.t0 - t0);
-    g = [...eye, ...see, turn];
-    v ||= [...eye, ...see, 0];
-    r = g.map((_, i) => rate(i < 6 ? k : q));
+    g = [...eye, ...see, turn, all];
+    v ||= [...eye, ...see, 0, all];
+    r = g.map((_, i) => rate(i < 6 ? k : i < 7 ? q : 1));
     t0 = I.t0;
   }
   return v && now(t - t0);
@@ -55,10 +55,11 @@ function autoView(D, t, R) {
   if (b.def === D) R.org = { p: [...p], sn, cs }; // 打完機體會換位置，鏡頭還是以原本站的地方為準
   const v = staged(b.plan(D), t);
   if (v) {
-    const O = R.org, a = v[6] * DEG, x = v[0] * Math.cos(a) + v[2] * Math.sin(a);
-    const z = v[2] * Math.cos(a) - v[0] * Math.sin(a);
+    const O = R.org, all = v[7] > .5, a = v[6] * (all ? -DEG : DEG);
+    const rot = (x, z) => [x * Math.cos(a) + z * Math.sin(a), z * Math.cos(a) - x * Math.sin(a)];
+    const [x, z] = rot(v[0], v[2]), [sx, sz] = all ? rot(v[3], v[5]) : [v[3], v[5]];
     const at = (r, u, f) => [O.p[0] + (O.sn * f - O.cs * r) / GU, O.p[1] + u / GU, O.p[2] + (O.cs * f + O.sn * r) / GU];
-    const c = at(v[3], v[4], v[5]), d = sub3(at(x, v[1], z), c), L = Math.hypot(...d);
+    const c = at(sx, v[4], sz), d = sub3(at(x, v[1], z), c), L = Math.hypot(...d);
     const need = .5 / aspect(), T = clamp(need, Math.tan(22.5 * DEG), .77); // 直的畫面把視角放寬，不夠再往後退
     return { yaw: Math.atan2(d[0], d[2]), pitch: Math.asin(d[1] / L), dist: L * Math.max(1, need / T) / fit(aspect()),
         c, fov: 2 * Math.atan(T) / DEG };
