@@ -231,7 +231,7 @@ class Plan {
 
 /* ---------- 場地：不屬於任何一台機體的特效、光束、閃光、聲音 ---------- */
 const DIM = { '0915': .26, '0344': .5, '0334': .5, '0081': .45, '0270': .55, '0290': .55, '0202': .5, '0152': .6,
-    '0450': .6, '0424': .45, '0163': .3, '0132': .5 }; // 太亮的特效調暗
+    '0450': .6, '0424': .45, '0163': .3, '0132': .5, '0446': .06, '0433': .4 }; // 太亮的特效調暗
 const local = e => TRS([e[5], e[6], e[7]], eulerQ(e[11], e[12], e[13]), [e[8], e[9], e[10]]);
 // 特效用的模型往前伸多長
 const depth = (H, id) => {
@@ -239,11 +239,14 @@ const depth = (H, id) => {
   return x.far ||= new Float32Array(H.buf, H.at + M.p, M.nv * 3).reduce((s, v, i) => i % 3 === 2 ? Math.max(s, -v) : s, 0);
 };
 
+const SHOT = 900; // 子彈每秒飛多遠
+
 class Stage {
   constructor() {
     this.fx = [];
     this.beams = [];
     this.flash = [];
+    this.shots = []; // 機關槍的子彈，只畫一小段亮線
     this.small = []; // 自己會飛的小模型：龍騎兵、實彈（fly.js）
     this.time = 0;
     this.eye = [0, 20, 90];
@@ -255,6 +258,7 @@ class Stage {
     this.fx = [];
     this.beams = [];
     this.flash = [];
+    this.shots = [];
     for (const x of this.small) {
       x.free();
     }
@@ -271,6 +275,10 @@ class Stage {
 
   shine(p, c, k) {
     this.flash.push({ p: [...p], c, k, t: this.time });
+  }
+
+  bullet(a, b, c) {
+    this.shots.push({ a, b, c, t: this.time, L: Math.hypot(...sub3(b, a)) });
   }
 
   play(no, p, gain = 1) {
@@ -317,6 +325,7 @@ class Stage {
       if (this.time - b.t < .17 && b.from) b.a = b.from();
     }
     this.flash = this.flash.filter(b => this.time - b.t < .35);
+    this.shots = this.shots.filter(b => (this.time - b.t) * SHOT - 14 < b.L);
   }
 
   paint(P) {
@@ -326,6 +335,10 @@ class Stage {
     }
     for (const x of this.small) {
       x.paint(P);
+    }
+    for (const b of this.shots) {
+      const d = (now - b.t) * SHOT, on = u => b.a.map((v, i) => mix(v, b.b[i], clamp(u / b.L, 0, 1)));
+      P.ribbon('0022', 3, on(d - 14), on(d), .55, 0, 1, b.c, .5, .5, b.c.map(v => v * .1)); // 尾巴暗、頭亮
     }
     for (const b of this.beams) {
       const a = now - b.t, u = a / b.life, q = Math.min(b.n - 1, Math.floor(u * b.n)), { n, k } = b;

@@ -79,7 +79,7 @@ function autoView(D, t, R) {
     return { yaw: b.yaw + yaw, pitch: mix(.21, .13, q), dist: Math.max(near, D) / fit(a), c: c(s - slip) };
   };
   if (kind === 'melee') return { yaw: b.yaw - 1.05, pitch: .12, dist: 68 * back(1.3), c: c(6) };
-  if (['beam', 'gun', 'boom', 'toss', 'shell', 'bits', 'volley'].includes(kind)) return side(82, 76, 0);
+  if (['beam', 'gun', 'boom', 'toss', 'shell', 'bits', 'volley', 'ram'].includes(kind)) return side(82, 76, 0);
   if (kind === 'ray') {
     return t < .52 ? { yaw: b.yaw - .3, pitch: .03, dist: 50, c: [p[0], p[1] + 11, p[2]] } : side(100, 100, .1);
   }

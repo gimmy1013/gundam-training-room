@@ -186,6 +186,7 @@ class Room {
     this.combo = null;
     this.chase = null;
     this.caught = this.pin = false; // caught 正在被連斬、pin 必殺途中不能動
+    this.burst = -9; // 上一個大特效是什麼時候放的
     this.slip = null;
     this.W = null;
     this.def = IDLE;
@@ -269,8 +270,12 @@ class Room {
     if (W.kind === 'melee' || W.kind === 'rush') {
       if (!this.reach(W)) return;
       const T = foe.core, k = W.size * .034, no = ev.I.hit ?? W.hit;
-      if (Array.isArray(no)) { // 必殺腳本指定的大特效：[編號, 大小]
-        S.add(H, no[0], aim(T, sub3(T, me.core), [1, 1, 1].map(v => v * no[1] / GU)));
+      if (Array.isArray(no)) { // 必殺腳本指定的大特效：[編號, 大小, 打得很密時隔幾秒才放一次]
+        const s = no[1] / GU;
+        if (!no[2] || S.time - this.burst > no[2]) {
+          this.burst = S.time;
+          S.add(H, no[0], aim(T, sub3(T, me.core), [s, s, s]));
+        }
       }
       else if (no) {
         S.add(H, no, () => aim(T, sub3(T, S.eye), [k, k, k * .02]), { follow: 1 }).fast = 4;
@@ -282,7 +287,7 @@ class Room {
       const end = rush || this.mode === 'show' ? last && this.def.variant !== 'dash' : this.combo?.end;
       this.caught = rush && !end;
       if (W.grab && !going) { // 抓到了，後面的動作接下去
-        const at = me.node(W.grab);
+        const [at] = this.spot(W);
         me.gate = 0;
         this.pin = true;
         this.hug = { t: 0, d: foe.b.pos.map((v, i) => v - at[i]) };
@@ -300,14 +305,15 @@ class Room {
       if (W.ammo && !this.mag(W).n && !this.opt.ammo && this.mode === 'free') return; // 打到一半沒子彈了
       this.spend(W);
       const p = T.map(v => v + (rnd() - .5) * 6), s = W.size / GU;
-      if (W.muzzle) {
-        this.beams(W, ev, { p, ok: A.ok }, { ...W, beam: W.muzzle });
+      for (const n of this.barrels(W, ev)) {
+        const a = me.node(n);
+        S.bullet(a, p, W.light || [1, .8, .45]);
+        S.shine(a, W.light || [1, .8, .45], .5);
       }
-      else if (A.ok) { // 資料表沒有指定光束，只有槍口的火光和打中的火花
-        S.add(H, W.hit, aim(p, sub3(p, me.core), [s, s, s]));
-        S.shine(p, [1, .8, .5], .7);
-      }
-      if (A.ok) this.land(W, W.power, W.down);
+      if (!A.ok) return;
+      S.add(H, W.hit, aim(p, sub3(p, me.core), [s, s, s]));
+      S.shine(p, W.light || [1, .8, .45], .7);
+      this.land(W, W.power, W.down);
     }
     else if (W.kind === 'volley') {
       if (ev.I.launch) return this.lob(W, A);
@@ -351,6 +357,15 @@ class Room {
       const s = W.size / GU, j = T.map((v, i) => v + (rnd() - .5) * [5, 5, 5][i]);
       S.add(H, W.hit, aim(j, sub3(T, me.core), [s, s, s]));
       S.shine(T, W.light || [.85, 1, .6], 1.8);
+      this.land(W, W.power / W.cuts, last ? 1000 : 0, last);
+    }
+    else if (W.kind === 'ram') { // 整台往前衝撞，前方有一圈衝擊波
+      const tip = () => me.node(W.from[0]), s = W.size / GU, j = T.map(v => v + (rnd() - .5) * 5), k = 1 / GU;
+      S.add(H, W.muzzle, () => aim(tip(), [Math.sin(me.yaw), 0, Math.cos(me.yaw)], [k, k, k]), { far: 1 });
+      S.shine(tip(), W.light, 2.2);
+      if (!A.ok || this.gap > W.near / GU) return;
+      S.add(H, W.hit, aim(j, sub3(T, me.core), [s, s, s]));
+      S.shine(T, W.light, 1.8);
       this.land(W, W.power / W.cuts, last ? 1000 : 0, last);
     }
     else if (W.kind === 'toss') {
@@ -456,6 +471,13 @@ class Room {
     this.slip = { t: 0, v: [x, Math.min(0, CEIL + 9 - p[1] - up), z] };
   }
 
+  // 抓到的標靶站在哪裡、面向哪裡：動作裡通常有一個節點專門放標靶，沒有的話就是正前方固定的距離
+  spot({ grab }) {
+    const { rig, pos: p, yaw } = this.me, M = rig.world, o = rig.ix.get(grab) * 16;
+    if (+grab) return [[p[0] + Math.sin(yaw) * grab, p[1], p[2] + Math.cos(yaw) * grab], yaw + Math.PI];
+    return [[M[o + 12], M[o + 13], M[o + 14]], Math.atan2(-M[o + 8], -M[o + 10])];
+  }
+
   // 格鬥範圍（資料表：往前、高度、半徑）碰不碰得到標靶
   reach(W) {
     const foe = this.foe;
@@ -480,7 +502,7 @@ class Room {
     s.last = 0;
     s.W = W;
     s.best = Math.max(s.best, s.sum);
-    foe.hurt({ power, down, fly, from: this.me.pos, stagger: W.stagger, hold: W.kind === 'ray',
+    foe.hurt({ power, down, fly, from: this.me.pos, stagger: W.stagger, hold: ['ray', 'ram'].includes(W.kind),
       light: W.kind === 'gun' });
     this.tell('hit', { W, power, p: foe.core });
   }
@@ -745,6 +767,7 @@ class Room {
     }
     b.tick(dt, push => {
       const p = b.pos;
+      if (this.W?.kind === 'ram') push *= this.pace;
       p[0] = clamp(p[0] + (this.vel[0] + Math.sin(b.yaw) * push) * dt + (S ? S.v[0] * slip : 0), -EDGE, EDGE);
       p[2] = clamp(p[2] + (this.vel[1] + Math.cos(b.yaw) * push) * dt + (S ? S.v[2] * slip : 0), -EDGE, EDGE);
       if (p[1] > 0 || this.vy > 0) {
@@ -907,6 +930,11 @@ class Room {
       this.W = W;
       b.start({ id: W.gid, variant: 'x' + list.length, seq: list, W, hold: W.hold, special: true });
       if (W.roam) b.gate = b.p.items[0].t1; // 停在第一段，打中了才往下接
+      if (W.kind === 'ram') { // 會衝很遠，前方不夠長就衝慢一點，剛好停在牆邊
+        const D = [Math.sin(this.bearing), 0, Math.cos(this.bearing)], a = [...b.pos];
+        const room = Math.hypot(...sub3(this.wall(a, D, 1e4), a)) - (HALL - EDGE) - NEAR;
+        this.pace = clamp(room / b.p.at(b.p.dur)[2], .15, 1);
+      }
     };
     this.combo = null;
     this.hop = null;
@@ -953,7 +981,10 @@ class Room {
     b.yaw = 0;
     b.grip = def.hold || b.info.hold[0];
     b.start(def, true);
-    const h = b.p.shots[0], z = h === undefined ? 0 : b.p.at(h)[2];
+    const h = b.p.shots[0], far = b.p.at(b.p.dur)[2];
+    this.back = far > EDGE / 2 ? far / -2 : 0; // 會衝很遠的招式往後退一點再開始，才不會衝出牆外
+    b.pos[2] = this.back;
+    const z = this.back + (h === undefined ? 0 : b.p.at(h)[2]);
     this.foe.off = !W;
     this.foe.reset([0, 0, z + (W && (W.kind === 'melee' || W.kind === 'rush') ? NEAR : FAR)]);
     this.score.n = this.score.sum = 0;
@@ -989,7 +1020,10 @@ class Room {
       }
       return;
     }
-    b.tick(dt, () => b.pos = b.p.at(b.t));
+    b.tick(dt, () => {
+      b.pos = b.p.at(b.t);
+      b.pos[2] += this.back;
+    });
     if (b.over) {
       const def = this.def;
       this.state = 'rest';
@@ -1007,13 +1041,13 @@ class Room {
   part(dt) {
     const a = this.me.pos, foe = this.foe, b = foe.b.pos;
     if (this.pin && this.state !== 'act' && this.state !== 'show') this.pin = this.caught = false;
-    if (this.caught && this.W.grab) { // 動作裡有一個節點專門放標靶
-      const M = this.me.rig.world, o = this.me.rig.ix.get(this.W.grab) * 16;
+    if (this.caught && this.W.grab) {
+      const [at, yaw] = this.spot(this.W);
       const { d } = this.hug, w = 1 - smooth(Math.min(1, (this.hug.t += dt) / .25));
       for (let i = 0; i < 3; i++) {
-        b[i] = M[o + 12 + i] + d[i] * w;
+        b[i] = at[i] + d[i] * w;
       }
-      foe.b.yaw = turnTo(foe.b.yaw, Math.atan2(-M[o + 8], -M[o + 10]), 25, dt);
+      foe.b.yaw = turnTo(foe.b.yaw, yaw, 25, dt);
       foe.vy = 0;
       return;
     }
