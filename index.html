@@ -2,38 +2,123 @@
 <html lang="zh-Hant-TW">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>無限正義鋼彈 3D 展示</title>
-<meta name="description" content="可以旋轉的無限正義鋼彈 3D 模型，兩種形態、八組武裝，招式和特效都能播放。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>選擇機體｜鋼彈訓練機房</title>
+<meta name="description" content="選一台機體，進訓練機房試招：移動、噴射、變形、四組武裝和必殺都能操作，也能慢動作逐格看。">
 <meta name="theme-color" content="#0d1315">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-<main class="app">
+<main class="app" id="app" data-view="pick" data-mode="free">
 
-  <section class="stage" aria-label="3D 展示">
-    <canvas id="cv" tabindex="0" role="img" aria-label="無限正義鋼彈的 3D 模型，拖曳或按方向鍵可以旋轉"></canvas>
-    <header class="name">
-      <h1>無限正義鋼彈</h1>
-      <p lang="en">Infinite Justice Gundam</p>
-    </header>
-    <div class="tools" role="group" aria-label="顯示設定">
-      <button type="button" id="fx" aria-pressed="true">特效</button>
-      <button type="button" id="auto" aria-pressed="true">自動運鏡</button>
-      <button type="button" id="spin" aria-pressed="false">自動旋轉</button>
-      <button type="button" id="home">重設視角</button>
-    </div>
-    <p id="now" class="now" aria-live="polite">待機</p>
-    <p class="hint">拖曳旋轉，滾輪縮放。按 1–4 出招，再按一次換動作，F 切換形態。</p>
+  <section class="stage" aria-label="3D 畫面">
+    <canvas id="cv" role="img" aria-label="機體的 3D 模型，拖曳可以旋轉"></canvas>
     <p id="load" class="load" role="status">載入模型中…</p>
+
+    <header class="name">
+      <button type="button" id="back" class="back in-room"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5 7.5 12l7 7"/></svg>選擇機體</button>
+      <h2 id="unit"></h2>
+      <p id="sub"></p>
+    </header>
+
+    <div class="tools">
+      <div id="mode" class="seg in-room" role="group" aria-label="訓練方式">
+        <button type="button" data-m="free" aria-pressed="true">自由操作</button>
+        <button type="button" data-m="show" aria-pressed="false">招式分解</button>
+      </div>
+      <button type="button" id="sound" aria-pressed="true">音效</button>
+      <button type="button" id="help" class="in-free" aria-pressed="true" aria-controls="keys" title="顯示或收起（H）">操作說明</button>
+      <button type="button" id="gear" class="in-free" aria-expanded="false" aria-controls="setup">訓練設定</button>
+      <button type="button" id="fx" class="in-show" aria-pressed="true">特效</button>
+      <button type="button" id="auto" class="in-show" aria-pressed="true">自動運鏡</button>
+      <button type="button" id="home" class="in-room">重設視角</button>
+    </div>
+
+    <div id="setup" class="setup in-free" hidden>
+      <div class="opt"><span id="o1">標靶</span>
+        <div id="act" class="seg" role="group" aria-labelledby="o1">
+          <button type="button" data-a="stand" aria-pressed="true">站著</button>
+          <button type="button" data-a="move" aria-pressed="false">左右移動</button>
+          <button type="button" data-a="jump" aria-pressed="false">跳躍</button>
+        </div>
+      </div>
+      <div class="opt"><span id="o2">速度</span>
+        <div id="slow" class="seg" role="group" aria-labelledby="o2">
+          <button type="button" data-s="1" aria-pressed="true">1×</button>
+          <button type="button" data-s="0.5" aria-pressed="false">0.5×</button>
+          <button type="button" data-s="0.25" aria-pressed="false">0.25×</button>
+        </div>
+      </div>
+      <button type="button" class="sw" data-o="ammo" aria-pressed="true">彈藥無限</button>
+      <button type="button" class="sw" data-o="gas" aria-pressed="false">噴射無限</button>
+      <button type="button" class="sw" data-o="hp" aria-pressed="false">標靶不扣血</button>
+      <button type="button" id="spot">重新站位（0）</button>
+      <button type="button" class="sw mouse" id="mouse" aria-pressed="false">滑鼠直接轉視角（Esc 離開）</button>
+    </div>
+
+    <!-- 自由操作時的顯示 -->
+    <div class="hud in-free" id="hud">
+      <div class="foe">
+        <p><b id="foe"></b><span id="foeSay"></span><span id="foeHp" class="num"></span></p>
+        <div class="hp"><i id="foeLag"></i><i id="foeBar"></i></div>
+      </div>
+      <div id="mark" class="mark" aria-hidden="true"><i></i><span id="dist" class="num"></span></div>
+      <div id="pops" aria-hidden="true"></div>
+      <div id="score" class="score" hidden>
+        <p><b id="hits" class="num"></b> 連擊</p>
+        <p>威力 <span id="sum" class="num"></span></p>
+        <p id="by"></p>
+      </div>
+      <p id="note" class="note" role="status"></p>
+      <div class="deck">
+        <ol id="arms" class="arms" aria-label="武裝"></ol>
+        <div class="gas" aria-hidden="true"><span>噴射</span><div><i id="gas"></i></div></div>
+      </div>
+      <dl id="keys" class="keys">
+        <div><dt>W A S D</dt><dd>移動，連按兩下噴射</dd></div>
+        <div><dt>空白鍵</dt><dd>跳躍，按住往上飛</dd></div>
+        <div><dt>左鍵、J</dt><dd>攻擊，連按接連段</dd></div>
+        <div><dt>1 2 3</dt><dd>換武器</dd></div>
+        <div><dt>4</dt><dd>必殺</dd></div>
+        <div><dt>R</dt><dd>變形</dd></div>
+        <div><dt>F</dt><dd>防禦</dd></div>
+        <div><dt>Q E</dt><dd>往旁邊閃</dd></div>
+        <div><dt>右鍵、T</dt><dd>鎖定、取消鎖定</dd></div>
+        <div><dt>拖曳</dt><dd>轉視角</dd></div>
+      </dl>
+      <div class="touch">
+        <div id="stick" class="stick" aria-label="移動"><i></i></div>
+        <div class="pads">
+          <button type="button" data-do="guard">防禦</button>
+          <button type="button" data-do="change">變形</button>
+          <button type="button" data-do="boost">噴射</button>
+          <button type="button" data-do="jump">跳</button>
+          <button type="button" data-do="fire" class="big">攻擊</button>
+        </div>
+      </div>
+    </div>
+
+    <p id="now" class="now in-show" aria-live="polite">待機</p>
   </section>
 
-  <section class="bar" aria-label="播放控制">
+  <!-- 選擇機體 -->
+  <section class="roster in-pick" aria-labelledby="t1">
+    <h1 id="t1">選擇機體</h1>
+    <ul id="list"></ul>
+  </section>
+
+  <aside class="spec in-pick" aria-label="機體資料">
+    <div id="spec"></div>
+    <p class="foot"><button type="button" id="go" class="go" disabled>進入訓練機房</button></p>
+  </aside>
+
+  <!-- 招式分解 -->
+  <section class="bar in-show" aria-label="播放控制">
     <button type="button" id="play" class="play on" aria-label="暫停" title="暫停（空白鍵）">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M7 4.5v15l12.5-7.5z"/><path class="i-pause" d="M6 5h4.2v14H6zM13.8 5H18v14h-4.2z"/></svg>
     </button>
-    <button type="button" id="again" title="重播（R）">重播</button>
+    <button type="button" id="again" title="重播（Enter）">重播</button>
     <div class="tl">
       <p class="pick">選一個招式開始播放</p>
       <div id="marks" class="marks" aria-hidden="true"></div>
@@ -48,23 +133,24 @@
     <button type="button" id="loop" aria-pressed="false">循環</button>
   </section>
 
-  <aside class="panel" aria-label="招式選單">
-    <div id="form" class="seg form" role="group" aria-label="形態">
-      <button type="button" data-f="A" aria-pressed="true">背包合體</button>
-      <button type="button" data-f="B" aria-pressed="false">背包分離</button>
-    </div>
+  <aside class="panel in-show" aria-label="招式選單">
+    <div id="form" class="seg form" role="group" aria-label="形態"></div>
     <h2>武裝</h2>
     <ol id="weapons" class="weapons"></ol>
     <div class="h"><h2>基本動作</h2><button type="button" id="stand" title="回到待機（0）">回到待機</button></div>
     <div id="basics" class="basics"></div>
-    <p class="foot">模型、動作與特效資料取自 SD 鋼彈 Online 的遊戲檔案，著作權屬原權利人。本頁沒有音效。</p>
   </aside>
 
 </main>
-<script src="assets/pack.js"></script>
 <script src="js/core.js"></script>
 <script src="js/gl.js"></script>
 <script src="js/sim.js"></script>
+<script src="js/room.js"></script>
+<script src="js/sound.js"></script>
+<script src="units/list.js"></script>
+<script src="js/select.js"></script>
+<script src="js/hud.js"></script>
+<script src="js/show.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

@@ -1,5 +1,7 @@
 /* ---------- 繪圖 ---------- */
-const HEAD = '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2DShadow;\n';
+const HEAD = '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2DShadow;\n' +
+    '#define HAZE vec3(.118, .146, .158)\n';
+const HALL = 320, WALL = 120; // 訓練機房：地板從中央到牆的距離、牆高
 const SRC = {
   model: [
     `
@@ -38,8 +40,9 @@ const SRC = {
     uniform sampler2D uT;
     uniform sampler2DShadow uS;
     uniform mat4 uSM;
+    uniform float uTile;
     uniform vec3 uEye, uL;
-    uniform vec3 uD[16], uE[16];
+    uniform vec3 uD[32], uE[32];
     uniform vec4 uPL[4];
     uniform vec3 uPC[4];
     uniform float uFlip;
@@ -49,7 +52,7 @@ const SRC = {
       if (any(lessThan(s, vec3(0.)))||any(greaterThan(s, vec3(1.))))return 1.;
       s.z -= .0012+.002*(1.-nl);
       float a = 0.;
-      for (int i = -1; i<=1; i++)for (int j = -1; j<=1; j++)a += texture(uS, vec3(s.xy+vec2(i, j)*(1.1/2048.), s.z));
+      for (int i = -1; i<=1; i++)for (int j = -1; j<=1; j++)a += texture(uS, vec3((s.x+uTile)*.5+float(i)*(.55/2048.), s.y+float(j)*(1.1/2048.), s.z));
       return a/9.;
     }
     void main() {
@@ -129,10 +132,11 @@ const SRC = {
     `
     layout(location = 0) in vec2 aP;
     uniform mat4 uVP;
-    uniform vec3 uC;
+    uniform vec4 uC[2];
+    uniform float uHall;
     out vec3 vW;
     void main() {
-      vW = vec3(uC.x+aP.x*420., 0., uC.z+aP.y*420.);
+      vW = uHall>0.?vec3(aP.x*uHall, 0., aP.y*uHall):vec3(uC[0].x+aP.x*420., 0., uC[0].z+aP.y*420.);
       gl_Position = uVP*vec4(vW, 1.);
     }
     `,
@@ -141,44 +145,111 @@ const SRC = {
     out vec4 o;
     uniform sampler2DShadow uS;
     uniform sampler2D uT;
-    uniform mat4 uSM;
-    uniform vec3 uC, uEye, uDC;
+    uniform mat4 uSM[2];
+    uniform vec4 uC[2], uDC;
+    uniform vec3 uEye;
     uniform vec4 uPL[4];
     uniform vec3 uPC[4];
-    uniform float uAlt;
+    uniform float uHall;
     float grid(vec2 p, float s, float w) {
       vec2 q = p/s, f = fwidth(q), g = abs(fract(q-.5)-.5);
       vec2 a = 1.-smoothstep(f*w, f*(w+1.), g);
       return max(a.x, a.y)*(1.-smoothstep(.25, .7, max(f.x, f.y)));
     }
+    float shade(mat4 m, float tile) {
+      vec3 s = (m*vec4(vW, 1.)).xyz*.5+.5;
+      if (any(lessThan(s.xy, vec2(.004)))||any(greaterThan(s.xy, vec2(.996))))return 1.;
+      float a = 0.;
+      for (int i = -2; i<=2; i++)for (int j = -2; j<=2; j++)a += texture(uS, vec3((s.x+tile)*.5+float(i)*(.75/2048.), s.y+float(j)*(1.5/2048.), s.z-.0008));
+      return a/25.;
+    }
     void main() {
-      vec4 q = uSM*vec4(vW, 1.);
-      vec3 s = q.xyz*.5+.5;
-      float a = 1.;
-      if (all(greaterThan(s.xy, vec2(0.)))&&all(lessThan(s.xy, vec2(1.)))) {
-        a = 0.;
-        for (int i = -2; i<=2; i++)for (int j = -2; j<=2; j++)a += texture(uS, vec3(s.xy+vec2(i, j)*(1.5/2048.), s.z-.0008));
-        a /= 25.;
+      float r = length(vW.xz-uC[0].xz), a = shade(uSM[0], 0.), ao = 1.;
+      if (uC[1].w>.5)a = min(a, shade(uSM[1], 1.));
+      for (int i = 0; i<2; i++) {
+        vec2 q = vW.xz-uC[i].xz;
+        ao *= 1.-.5*uC[i].w*exp(-dot(q, q)/90.)*exp(-uC[i].y*.35);
       }
-      float r = length(vW.xz-uC.xz), lit = exp(-r*r/2600.);
+      float hall = step(.5, uHall), lit = mix(exp(-r*r/2600.), .42+.5*exp(-r*r/16000.), hall);
       vec3 c = mix(vec3(.105, .135, .148), vec3(.30, .345, .36), lit);
       c += vec3(.55, .62, .64)*(grid(vW.xz, 40., .8)*.20+grid(vW.xz, 8., .5)*.075)*(.35+lit);
-      vec2 u = (vW.xz-uDC.xy)/64.+.5;
+      vec2 u = (vW.xz-uDC.xy)/uDC.w+.5;
       if (all(greaterThan(u, vec2(0.)))&&all(lessThan(u, vec2(1.)))) {
-        vec4 d = texture(uT, vec2(u.x, u.y));
+        vec4 d = texture(uT, u);
         c = mix(c, d.rgb/max(d.a, .001), d.a*uDC.z);
       }
-      float ao = 1.-.5*exp(-r*r/90.)*exp(-uAlt*.35);
       c *= mix(.40, 1., a)*ao;
       for (int i = 0; i<4; i++) {
         vec3 d = uPL[i].xyz-vW;
         float R = uPL[i].w;
         c += uPC[i]*.22*max(normalize(d).y, 0.)/(1.+dot(d, d)/(R*R));
       }
-      float far = smoothstep(60., 330., length(vW.xz-uEye.xz));
-      vec3 fog = vec3(.225, .272, .297);
-      float fr = pow(1.-clamp(normalize(uEye-vW).y, 0., 1.), 4.);
-      o = vec4(mix(c, fog, far), mix(.86-.30*fr, 1., max(far, 1.-smoothstep(0., 40., 42.-r))));
+      float D = length(vW.xz-uEye.xz), fr = pow(1.-clamp(normalize(uEye-vW).y, 0., 1.), 4.);
+      if (hall>.5) {
+        float e = min(uHall-abs(vW.x), uHall-abs(vW.z));
+        c *= .55+.45*smoothstep(0., 26., e);
+        c = mix(c, HAZE, 1.-exp(-D*D/360000.));
+        o = vec4(c, .88-.34*fr);
+      }
+      else {
+        float far = smoothstep(60., 330., D);
+        o = vec4(mix(c, vec3(.225, .272, .297), far), mix(.86-.30*fr, 1., max(far, 1.-smoothstep(0., 40., 42.-r))));
+      }
+    }
+    `
+  ],
+  // 訓練機房的牆和天花板：aU 是沿著牆的位置、高度、種類（0 牆、1 天花板）
+  hall: [
+    `
+    layout(location = 0) in vec3 aP;
+    layout(location = 1) in vec3 aU;
+    uniform mat4 uVP;
+    uniform float uFlip;
+    out vec3 vW, vU;
+    void main() {
+      vW = aP;
+      vU = aU;
+      gl_Position = uVP*vec4(aP.x, uFlip>.5?-aP.y:aP.y, aP.z, 1.);
+    }
+    `,
+    `
+    in vec3 vW, vU;
+    out vec4 o;
+    uniform vec3 uEye;
+    uniform float uFlip;
+    float band(float x, float w) {
+      float f = fwidth(x);
+      return 1.-smoothstep(w-f, w+f, abs(x));
+    }
+    float hash(vec2 p) {
+      return fract(sin(dot(p, vec2(41.3, 289.1)))*43758.5);
+    }
+    void main() {
+      vec3 c;
+      if (vU.z<.5) {
+        float u = vU.x, h = vU.y;
+        vec2 p = vec2(u/40., (h+2.)/29.);
+        c = mix(vec3(.205, .245, .262), vec3(.085, .108, .120), smoothstep(0., 118., h));
+        c *= .92+.16*hash(floor(p));
+        vec2 q = abs(fract(p)-.5)*vec2(40., 29.);
+        c *= 1.-.55*max(band(q.x-20., .35), band(q.y-14.5, .35));
+        float k = abs(fract(u/80.+.5)-.5)*80.;
+        float post = band(k, 5.2);
+        c = mix(c, vec3(.060, .078, .088), post*.85);
+        float glow = exp(-k*k/110.)*smoothstep(2., 20., h)*(1.-smoothstep(86., 104., h));
+        c += vec3(.12, .165, .18)*glow;
+        c = mix(c, vec3(.92, 1.08, 1.14), band(k, .75)*band(h-51., 41.));
+        c = mix(c, vec3(.030, .040, .046), band(h-1.6, 1.8));
+        c = mix(c, vec3(1.02, .43, .66), band(h-5.2, .42));
+        c += vec3(.20, .07, .12)*exp(-pow((h-5.2)/4.5, 2.));
+      }
+      else {
+        vec2 q = abs(fract(vU.xy/vec2(80., 160.)+.5)-.5)*vec2(80., 160.);
+        c = mix(vec3(.050, .066, .075), vec3(.95, 1.08, 1.12), band(q.x, 9.)*band(q.y, 52.));
+      }
+      float D = length(vW-uEye);
+      c = mix(c, HAZE, 1.-exp(-D*D/620000.));
+      o = vec4(uFlip>.5?c*.8:c, 1.);
     }
     `
   ],
@@ -281,15 +352,14 @@ const SRC = {
 };
 
 class View {
-  constructor(cv, H) {
+  constructor(cv) {
     this.cv = cv;
-    this.H = H;
     const gl = this.gl = cv.getContext('webgl2',
         { antialias: false, alpha: false, powerPreference: 'high-performance' });
     if (!gl) throw new Error('webgl');
     this.hdr = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
     gl.getExtension('OES_texture_float_linear');
-    const an = this.an = gl.getExtension('EXT_texture_filter_anisotropic');
+    this.an = gl.getExtension('EXT_texture_filter_anisotropic');
     this.p = {};
     for (const k in SRC) {
       const s = [SRC[k][0] || SRC.down[0], SRC[k][1]], p = gl.createProgram();
@@ -314,29 +384,12 @@ class View {
       this.p[k] = { p, u };
     }
     this.tex = {};
-    for (const k in H.tex) {
-      const t = H.tex[k], F = t.c === 1 ? gl.LUMINANCE : t.c === 3 ? gl.RGB : gl.RGBA;
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      const x = this.tex[k] = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, x);
-      gl.texImage2D(gl.TEXTURE_2D, 0, F, t.w, t.h, 0, F, gl.UNSIGNED_BYTE,
-          new Uint8Array(H.buf, H.at + t.o, t.w * t.h * t.c));
-      gl.generateMipmap(gl.TEXTURE_2D);
-      const w = k === 'body' ? gl.REPEAT : gl.CLAMP_TO_EDGE;
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, ['0767', '1801', '0683'].includes(k) ? gl.REPEAT : w);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, w);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      if (an && k === 'body') gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, 8);
-    }
-    this.dif = new Float32Array(48);
-    this.emi = new Float32Array(48);
-    H.mats.forEach((m, i) => {
-      this.dif.set(m.d.slice(0, 3), i * 3);
-      this.emi.set(m.e.slice(0, 3), i * 3);
-    });
     this.sm = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.sm);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, 2048, 2048, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    // 影子圖左右各一格，一台機體用一格
+    const side = this.side = gl.getParameter(gl.MAX_TEXTURE_SIZE) >= 4096 ? 2048 : 1024;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, side * 2, side, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT,
+        null);
     for (const [a, b] of [
       [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
           [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL],
@@ -348,6 +401,9 @@ class View {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sf);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.sm, 0);
     gl.drawBuffers([gl.NONE]);
+    this.white = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.white);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
     this.empty = gl.createVertexArray();
     this.fv = gl.createVertexArray();
     gl.bindVertexArray(this.fv);
@@ -366,12 +422,65 @@ class View {
       gl.vertexAttribPointer(i, n, gl.FLOAT, false, 32, o);
     }
     gl.bindVertexArray(null);
-    this.decal = gl.createTexture();
     this.size = '';
+    this.room();
+  }
+
+  room() {
+    const { gl } = this, V = [], R = HALL, T = WALL;
+    const quad = (a, b, u0, u1) => {
+      const v = [[a[0], 0, a[1], u0, 0, 0], [b[0], 0, b[1], u1, 0, 0], [b[0], T, b[1], u1, T, 0],
+          [a[0], T, a[1], u0, T, 0]];
+      for (const i of [0, 1, 2, 0, 2, 3]) {
+        V.push(...v[i]);
+      }
+    };
+    quad([-R, -R], [R, -R], -R, R);
+    quad([R, -R], [R, R], -R, R);
+    quad([R, R], [-R, R], -R, R);
+    quad([-R, R], [-R, -R], -R, R);
+    for (const [x, z] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) {
+      V.push(x * R, T, z * R, x * R, z * R, 1);
+    }
+    this.hv = gl.createVertexArray();
+    this.hn = V.length / 6;
+    gl.bindVertexArray(this.hv);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(V), gl.STATIC_DRAW);
+    for (const i of [0, 1]) {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 24, i * 12);
+    }
+    gl.bindVertexArray(null);
+  }
+
+  // 把一台機體的貼圖放進顯示卡。編號是遊戲裡的編號，不同機體共用的圖只放一次。
+  add(H) {
+    const { gl, an } = this;
+    for (const k in H.tex) {
+      if (this.tex[k]) continue;
+      const t = H.tex[k], F = t.c === 1 ? gl.LUMINANCE : t.c === 3 ? gl.RGB : gl.RGBA;
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      const x = this.tex[k] = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, x);
+      gl.texImage2D(gl.TEXTURE_2D, 0, F, t.w, t.h, 0, F, gl.UNSIGNED_BYTE,
+          new Uint8Array(H.buf, H.at + t.o, t.w * t.h * t.c));
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, t.r ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, t.r === 3 ? gl.REPEAT : gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      if (an && t.r === 3) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+    }
+    H.dif = new Float32Array(96);
+    H.emi = new Float32Array(96);
+    H.mats.slice(0, 32).forEach((m, i) => {
+      H.dif.set(m.d.slice(0, 3), i * 3);
+      H.emi.set(m.e.slice(0, 3), i * 3);
+    });
   }
 
   body(rig, extra) {
-    const { gl, H } = this, V = [], I = [];
+    const { gl } = this, { H } = rig, V = [], group = new Map();
     const list = rig.mesh.map((m, i) => [m, i]).filter(x => x[0] >= 0);
     if (extra !== undefined) list.push([extra, rig.n]);
     let nv = 0;
@@ -382,6 +491,9 @@ class View {
       const X = new Uint16Array(H.buf, H.at + M.i, M.nf * 3);
       const seen = new Map();
       for (const [st, cnt, mat] of M.s) {
+        const tx = H.mats[mat].t || '';
+        let I = group.get(tx);
+        if (!I) group.set(tx, I = []);
         for (let k = st; k < st + cnt * 3; k++) {
           const key = X[k] * 16 + mat;
           let v = seen.get(key);
@@ -394,6 +506,13 @@ class View {
           }
           I.push(v);
         }
+      }
+    }
+    const I = [], runs = [];
+    for (const [tx, L] of group) {
+      runs.push({ tx, at: I.length * 2, n: L.length });
+      for (const i of L) {
+        I.push(i);
       }
     }
     const b = new ArrayBuffer(nv * 24), d = new DataView(b);
@@ -431,12 +550,13 @@ class View {
     for (const a of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) {
       gl.texParameteri(gl.TEXTURE_2D, a, gl.CLAMP_TO_EDGE);
     }
-    rig.gpu = { va, t, n: I.length, tris: I.length / 3 };
+    rig.gpu = { va, t, n: I.length, tris: I.length / 3, runs };
   }
 
-  setDecal(c) {
-    const { gl } = this;
-    gl.bindTexture(gl.TEXTURE_2D, this.decal);
+  // 地板上的圖案
+  decal(c) {
+    const { gl } = this, t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -446,6 +566,7 @@ class View {
       gl.texParameteri(gl.TEXTURE_2D, a, gl.CLAMP_TO_EDGE);
     }
     if (this.an) gl.texParameterf(gl.TEXTURE_2D, this.an.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+    return t;
   }
 
   resize(w, h) {
@@ -523,28 +644,40 @@ class View {
     gl.bindTexture(gl.TEXTURE_2D, t);
   }
 
-  parts(rig, VP, flip, S) {
-    const { gl } = this, u = this.use('model');
+  parts(k, VP, flip, S) {
+    const { gl } = this, u = this.use('model'), rig = S.rigs[k];
     this.bind(0, rig.gpu.t);
-    this.bind(1, this.tex.body);
     this.bind(2, this.sm);
     gl.uniform1i(u.uB, 0);
     gl.uniform1i(u.uT, 1);
     gl.uniform1i(u.uS, 2);
     gl.uniformMatrix4fv(u.uVP, false, VP);
-    gl.uniformMatrix4fv(u.uSM, false, S.SM);
+    gl.uniformMatrix4fv(u.uSM, false, S.SM.subarray(k * 16, k * 16 + 16));
+    gl.uniform1f(u.uTile, k);
     gl.uniform1f(u.uFlip, flip ? 1 : 0);
     gl.uniform3fv(u.uEye, S.eye);
     gl.uniform3fv(u.uL, S.L);
-    gl.uniform3fv(u.uD, this.dif);
-    gl.uniform3fv(u.uE, this.emi);
+    gl.uniform3fv(u.uD, rig.H.dif);
+    gl.uniform3fv(u.uE, rig.H.emi);
     gl.uniform4fv(u.uPL, S.pl);
     gl.uniform3fv(u.uPC, S.pc);
     gl.enable(gl.CULL_FACE);
     gl.cullFace(flip ? gl.FRONT : gl.BACK);
     gl.bindVertexArray(rig.gpu.va);
-    gl.drawElements(gl.TRIANGLES, rig.gpu.n, gl.UNSIGNED_SHORT, 0);
+    for (const r of rig.gpu.runs) {
+      this.bind(1, this.tex[r.tx] || this.white);
+      gl.drawElements(gl.TRIANGLES, r.n, gl.UNSIGNED_SHORT, r.at);
+    }
     gl.disable(gl.CULL_FACE);
+  }
+
+  walls(VP, flip, S) {
+    const { gl } = this, u = this.use('hall');
+    gl.uniformMatrix4fv(u.uVP, false, VP);
+    gl.uniform1f(u.uFlip, flip ? 1 : 0);
+    gl.uniform3fv(u.uEye, S.eye);
+    gl.bindVertexArray(this.hv);
+    gl.drawArrays(gl.TRIANGLES, 0, this.hn);
   }
 
   glow(paint, VP, flip, g) {
@@ -579,52 +712,65 @@ class View {
     gl.disable(gl.BLEND);
   }
 
-  draw(rig, paint, S) {
+  // S：rigs 要畫的機體（最多兩台）、SM 影子的矩陣、root 腳下的位置、hall 是否在機房裡、dc 和 decal 地板圖案
+  draw(paint, S) {
     const { gl } = this;
-    gl.bindTexture(gl.TEXTURE_2D, rig.gpu.t);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, (rig.n + 1) * 4, 1, gl.RGBA, gl.FLOAT, rig.bones);
+    for (const rig of S.rigs) {
+      gl.bindTexture(gl.TEXTURE_2D, rig.gpu.t);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, (rig.n + 1) * 4, 1, gl.RGBA, gl.FLOAT, rig.bones);
+    }
     // 影子
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sf);
-    gl.viewport(0, 0, 2048, 2048);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     let u = this.use('depth');
-    gl.uniformMatrix4fv(u.uVP, false, S.SM);
-    this.bind(0, rig.gpu.t);
     gl.uniform1i(u.uB, 0);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.5, 3);
-    gl.bindVertexArray(rig.gpu.va);
-    gl.drawElements(gl.TRIANGLES, rig.gpu.n, gl.UNSIGNED_SHORT, 0);
+    S.rigs.forEach((_, k) => {
+      gl.viewport(k * this.side, 0, this.side, this.side);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(k * this.side, 0, this.side, this.side);
+      gl.uniformMatrix4fv(u.uVP, false, S.SM.subarray(k * 16, k * 16 + 16));
+      for (const rig of S.rigs) {
+        this.bind(0, rig.gpu.t);
+        gl.bindVertexArray(rig.gpu.va);
+        gl.drawElements(gl.TRIANGLES, rig.gpu.n, gl.UNSIGNED_SHORT, 0);
+      }
+    });
+    gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.POLYGON_OFFSET_FILL);
     // 場景
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.okMS ? this.ms : this.scene.f);
     gl.viewport(0, 0, this.w, this.h);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.disable(gl.DEPTH_TEST);
-    u = this.use('sky');
-    gl.uniformMatrix3fv(u.uR, false, S.R);
-    gl.uniform2fv(u.uK, S.K);
-    gl.uniform2fv(u.uO, S.O);
-    gl.bindVertexArray(this.empty);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.enable(gl.DEPTH_TEST);
+    if (!S.hall) {
+      gl.disable(gl.DEPTH_TEST);
+      u = this.use('sky');
+      gl.uniformMatrix3fv(u.uR, false, S.R);
+      gl.uniform2fv(u.uK, S.K);
+      gl.uniform2fv(u.uO, S.O);
+      gl.bindVertexArray(this.empty);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.enable(gl.DEPTH_TEST);
+    }
     if (S.eye[1] > 0) {
-      this.parts(rig, S.VP, true, S);
+      if (S.hall) this.walls(S.VP, true, S);
+      S.rigs.forEach((_, k) => this.parts(k, S.VP, true, S));
       this.glow(paint, S.VP, true, .55);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       u = this.use('floor');
       gl.uniformMatrix4fv(u.uVP, false, S.VP);
-      gl.uniform3fv(u.uC, S.root);
+      gl.uniform4fv(u.uC, S.root);
       gl.uniform3fv(u.uEye, S.eye);
       gl.uniformMatrix4fv(u.uSM, false, S.SM);
       gl.uniform4fv(u.uPL, S.pl);
       gl.uniform3fv(u.uPC, S.pc);
-      gl.uniform1f(u.uAlt, S.root[1]);
-      gl.uniform3fv(u.uDC, S.dc);
+      gl.uniform4fv(u.uDC, S.dc);
+      gl.uniform1f(u.uHall, S.hall ? HALL : 0);
       this.bind(0, this.sm);
-      this.bind(1, this.decal);
+      this.bind(1, S.decal);
       gl.uniform1i(u.uS, 0);
       gl.uniform1i(u.uT, 1);
       gl.enable(gl.BLEND);
@@ -633,7 +779,8 @@ class View {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.disable(gl.BLEND);
     }
-    this.parts(rig, S.VP, false, S);
+    if (S.hall) this.walls(S.VP, false, S);
+    S.rigs.forEach((_, k) => this.parts(k, S.VP, false, S));
     this.glow(paint, S.VP, false, 1);
     if (this.okMS) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.ms);

@@ -1,115 +1,223 @@
-/* ---------- 頁面：鏡頭、操作、時間軸 ---------- */
-const $ = s => document.querySelector(s);
+/* ---------- 頁面：換頁、鏡頭、每一格的更新 ---------- */
+const $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
 const el = (t, c, h) => {
   const e = document.createElement(t);
   if (c) e.className = c;
   if (h !== undefined) e.textContent = h;
   return e;
 };
+const num = v => Math.round(v).toLocaleString('en-US');
 
-const FOV = 30 * DEG, wrap = a => {
-  a = (a + Math.PI) % TAU;
-  return (a < 0 ? a + TAU : a) - Math.PI;
+// view：pick 選擇機體、room 訓練機房。mode：free 自由操作、show 招式分解。
+const app = {
+  view: 'pick', mode: 'free', id: null, unit: null, room: null, foe: null, busy: false, play: true, speed: 1, slow: 1,
+      fx: true, auto: true, loop: false, cur: null, res: 1, pushed: false
 };
+const ear = new Ear();
+let cv, gfx, paint;
 
+/* ---------- 鏡頭 ---------- */
 const cam = {
-  yaw: -.52, pitch: .09, dist: 64, c: [0, 9, 0], w: 0, free: false,
-      v: { yaw: -.52, pitch: .09, dist: 58, c: [0, 9, 0] }, now: {}
+  c: [0, 9.4, 0], now: { yaw: -.52, pitch: .09, dist: 64, fov: 30 }, own: { yaw: -.52, pitch: .09, dist: 74 },
+      v: { yaw: -.52, pitch: .09, dist: 58 }, w: 0, free: false, last: null, rest: 0
 };
+// 自由操作的鏡頭跟在機體後面：yaw 方向、off 使用者另外轉的角度
+const FOL = { yaw: Math.PI, off: 0, pitch: .3, dist: 82, up: 17, side: 9, swing: 0, calm: 0 };
+const fol = { ...FOL };
+const drag = new Map();
+let pinch = 0;
 
-const ui = { form: 'A', play: true, speed: 1, fx: true, auto: true, spin: false, loop: false, cur: null, view: 1 };
-const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-if (calm) ui.auto = false;
-let sim, view, paint, cv, H, decal = { x: 0, z: 0, a: 1, to: 1 };
 const aspect = () => (cv.clientWidth || 1) / (cv.clientHeight || 1);
 const fit = a => Math.max(1, 1.16 / a);
-const eyeLevel = () => {
-  const p = sim.pos, k = sim.node("Bipcore");
-  return 9.4 + p[1] * .92 + (k[1] - p[1] - 9) * .55;
-};
+const eyeLevel = b => 9.4 + b.pos[1] * .92 + (b.core[1] - b.pos[1] - 9) * .55;
 
-function autoView(d, t) {
-  const s = sim, p = s.pos, c = y => [p[0], eyeLevel(), p[2] + y];
-  if (d.cam === 'melee') return { yaw: -1.05, pitch: .12, dist: 66, c: c(3) };
-  if (d.cam === 'gun') {
-    const a = aspect(), q = clamp((a - .7) / .6, 0, 1);
-    return {
-      yaw: mix(-2.6, -1.98, q), pitch: mix(.2, .13, q),
-          dist: (q < 1 ? mix(96, 118, q) : Math.max(82, 118 * 1.31 / a)) / fit(a), c: c(mix(15, 26, q))
-    };
+// 出招時自動換的角度，都是以機體面對的方向為準
+function autoView(kind, t, R) {
+  const b = R.me, p = b.pos, sn = Math.sin(b.yaw), cs = Math.cos(b.yaw), y = eyeLevel(b);
+  const c = d => [p[0] + sn * d, y, p[2] + cs * d], a = aspect(), q = clamp((a - .7) / .6, 0, 1);
+  const back = k => Math.max(1, k / a) / fit(a); // 畫面越窄退得越遠
+  // 從側面看射擊：算出剛好放得下機體和標靶的距離 D，還有鏡頭要看兩台之間的哪一點 s
+  const side = (near, far, turn) => {
+    const yaw = mix(-2.6 + turn, -1.98 + turn * .6, q), A = Math.abs(Math.sin(yaw)), B = -Math.cos(yaw);
+    const L = clamp(R.gap, 30, far), me = b.rig.wide * .78, foe = R.foe.b.rig.wide; // 出招時翅膀會往後收
+    let K = Math.tan(15 * DEG) * a * .93, s = 0, D = 0;
+    for (let i = 0; i < 4 && D < near; i++) {
+      if (i) K = (s * A + me) / (near - s * B);
+      s = (L * (A - K * B) + foe - me) / (2 * A);
+      D = (s * (A + K * B) + me) / K;
+    }
+    return { yaw: b.yaw + yaw, pitch: mix(.21, .13, q), dist: Math.max(near, D) / fit(a), c: c(s) };
+  };
+  if (kind === 'melee') return { yaw: b.yaw - 1.05, pitch: .12, dist: 68 * back(1.3), c: c(6) };
+  if (kind === 'beam' || kind === 'boom') return side(82, 76, 0);
+  if (kind === 'ray') {
+    return t < .52 ? { yaw: b.yaw - .3, pitch: .03, dist: 50, c: [p[0], p[1] + 11, p[2]] } : side(100, 100, .1);
   }
-  if (d.cam === 'ray') {
-    return t < .52 ? { yaw: -.3, pitch: .03, dist: 50, c: [p[0], 11, p[2]] } : (() => {
-      const a = aspect(), q = clamp((a - .7) / .6, 0, 1);
-      return {
-        yaw: mix(-2.5, -1.92, q), pitch: mix(.22, .13, q),
-            dist: (q < 1 ? mix(96, 126, q) : Math.max(92, 126 * 1.31 / a)) / fit(a), c: c(mix(15, 25, q))
-      };
-    })();
-  }
-  if (d.cam === 'super') {
-    const k = s.node('Bipcore'), T = [s.pos[0], AIM, s.pos[2] + NEAR];
-    const m = [0, 1, 2].map(i => (k[i] + T[i]) / 2);
-    const L = Math.hypot(k[0] - T[0], k[1] - T[1], k[2] - T[2]);
-    return { yaw: 1.16, pitch: .1, dist: 62 + L * 1.12, c: [m[0], Math.max(9, m[1]), m[2]] };
+  if (kind === 'rush') {
+    const k = b.core, T = R.foe.core, L = Math.hypot(k[0] - T[0], k[1] - T[1], k[2] - T[2]);
+    const m = k.map((v, i) => (v + T[i]) / 2);
+    return { yaw: b.yaw + 1.16, pitch: .1, dist: 62 + Math.min(L, 60) * 1.12, c: [m[0], Math.max(9, m[1]), m[2]] };
   }
   return null;
 }
 
-function moveCamera(real, snap) {
-  const s = sim;
-  if (!s.def.loop) {
-    cam.last = { d: s.def, t: .7 };
-  }
-  else if (cam.last && ui.play) cam.last.t -= real * Math.max(.5, ui.speed);
-  const stay = s.def.loop && ui.cur && cam.last?.d === ui.cur && cam.last.t > 0;
-  const d = stay ? cam.last.d : s.def;
-  const want = ui.auto && !cam.free && !d.loop ? autoView(d, stay ? 1e3 : s.t) : null;
-  const k = r => snap ? 1 : 1 - Math.exp(-real * r);
+// 把自動角度 want 和原本的角度 base 混在一起，want 沒了就慢慢放掉
+function blend(want, base, T, kind, real, snap) {
+  const k = r => snap ? 1 : 1 - Math.exp(-real * r), v = cam.v, n = cam.now;
   if (want) {
-    const g = cam.w < .02 ? 1 : k(d.cam === 'super' ? 6 : 5);
-    const v = cam.v;
+    const g = cam.w < .02 ? 1 : k(kind === 'rush' ? 6 : 5);
     v.yaw += wrap(want.yaw - v.yaw) * g;
     v.pitch += (want.pitch - v.pitch) * g;
     v.dist += (want.dist - v.dist) * g;
   }
   cam.w += ((want ? 1 : 0) - cam.w) * k(want ? 4.5 : 2.8);
-  if (ui.spin && d.loop && !drag.size) cam.yaw += real * .35;
-  const w = smooth(cam.w), v = cam.v, p = s.pos, n = cam.now;
-  n.yaw = cam.yaw + wrap(v.yaw - cam.yaw) * w;
-  n.pitch = mix(cam.pitch, v.pitch, w);
-  n.dist = mix(cam.dist, v.dist, w);
-  const T = want ? want.c : [p[0], eyeLevel(), p[2]], g = k(want && d.cam === 'super' ? 7 : 9);
+  const w = smooth(cam.w), C = want ? want.c : T, g = k(want && kind === 'rush' ? 7 : 9);
+  n.yaw = base.yaw + wrap(v.yaw - base.yaw) * w;
+  n.pitch = mix(base.pitch, v.pitch, w);
+  n.dist = mix(base.dist, v.dist, w);
+  n.fov = mix(base.fov || 30, 30, w);
+  n.fit = mix(base.fit || fit(aspect()), fit(aspect()), w);
   for (let i = 0; i < 3; i++) {
-    cam.c[i] += (T[i] - cam.c[i]) * g;
+    cam.c[i] += (C[i] - cam.c[i]) * g;
   }
 }
 
+function viewPick(real, snap) {
+  cam.rest -= real;
+  if (cam.rest <= 0 && !drag.size && !still) cam.own.yaw += real * .3;
+  const b = app.unit.body;
+  blend(null, cam.own, [b.pos[0], eyeLevel(b), b.pos[2]], '', real, snap);
+}
+
+function viewShow(real, snap) {
+  const R = app.room, b = R.me, d = R.def;
+  if (!d.loop) {
+    cam.last = { d, t: 1.3 };
+  }
+  else if (cam.last && app.play) cam.last.t -= real * Math.max(.5, app.speed);
+  const stay = d.loop && app.cur && cam.last?.d === app.cur && cam.last.t > 0, D = stay ? cam.last.d : d;
+  const want = app.auto && !cam.free && !D.loop && D.W ? autoView(D.W.kind, stay ? 1e3 : b.t, R) : null;
+  blend(want, cam.own, [b.pos[0], eyeLevel(b), b.pos[2]], D.W?.kind, real, snap);
+}
+
+function viewFree(real, snap) {
+  const R = app.room, b = R.me, p = b.pos, foe = R.foe, k = r => snap ? 1 : 1 - Math.exp(-real * r);
+  const lock = R.lock && !foe.off;
+  if (lock) fol.yaw += wrap(R.bearing + Math.PI - fol.yaw) * k(6);
+  // 近身時鏡頭繞到旁邊一點，才看得到刀怎麼揮
+  fol.calm = lock && app.auto && R.weapon.kind === 'melee' && ['atk', 'chase'].includes(R.state) && R.gap < 45 ? .7 :
+      Math.max(0, fol.calm - real);
+  fol.swing += ((fol.calm > 0 ? .62 : 0) - fol.swing) * k(fol.calm > 0 ? 4 : 2);
+  const yaw = fol.yaw + fol.off + fol.swing, sn = -Math.sin(yaw), cs = -Math.cos(yaw), rise = foe.b.pos[1] - p[1];
+  R.view = wrap(yaw - fol.swing - Math.PI);
+  R.tilt = clamp(FOL.pitch - fol.pitch, -.5, .9);
+  const lead = lock ? clamp(R.gap * .2, 3, 16) * Math.cos(fol.off) : 5, wide = clamp((aspect() - .5) / .7, 0, 1);
+  const side = mix(2, FOL.side, wide), up = mix(7, FOL.up, wide); // 站偏一點，機體才不會擋住標靶
+  const T = [p[0] + sn * lead - cs * side, p[1] + up + (lock ? clamp(rise * .3, -16, 16) : 0),
+      p[2] + cs * lead + sn * side];
+  const pitch = clamp(fol.pitch + (lock ? Math.atan2(-rise, R.gap + 50) * .6 : 0), -.1, 1.45);
+  const act = R.state === 'act' || R.state === 'chase' && b.def.special;
+  if (!act) cam.free = false;
+  const want = act && app.auto && !cam.free ? autoView(R.W.kind, b.t, R) : null;
+  const base = { yaw, pitch, dist: fol.dist, fov: 40, fit: Math.max(1, .95 / aspect()) ** .75 };
+  blend(want, base, T, R.W?.kind, real, snap);
+}
+
+function look3(snap) {
+  if (app.view === 'pick') {
+    viewPick(0, snap);
+  }
+  else if (app.mode === 'free') {
+    viewFree(0, snap);
+  }
+  else {
+    viewShow(0, snap);
+  }
+}
+
+// 使用者開始拖曳：從現在看到的角度接手
 function takeOver() {
+  if (app.view === 'room' && app.mode === 'free') {
+    if (cam.w > .001) cam.free = true;
+    return;
+  }
+  cam.rest = 4;
   if (cam.w > .001 || !cam.free) {
-    cam.yaw = wrap(cam.now.yaw);
-    cam.pitch = cam.now.pitch;
-    cam.dist = cam.now.dist;
+    Object.assign(cam.own, { yaw: wrap(cam.now.yaw), pitch: cam.now.pitch, dist: cam.now.dist });
     cam.w = 0;
     cam.free = true;
   }
 }
 
+function turn(dx, dy) {
+  takeOver();
+  if (app.view === 'room' && app.mode === 'free') {
+    if (app.room.lock) {
+      fol.off = wrap(fol.off - dx * .0075);
+    }
+    else {
+      fol.yaw = wrap(fol.yaw - dx * .0065);
+    }
+    fol.pitch = clamp(fol.pitch + dy * .005, -.1, 1.45);
+    return;
+  }
+  cam.own.yaw -= dx * .0085;
+  cam.own.pitch = clamp(cam.own.pitch + dy * .006, -.12, 1.45);
+}
+
+function zoom(k) {
+  takeOver();
+  if (app.view === 'room' && app.mode === 'free') {
+    fol.dist = clamp(fol.dist * k, 30, 190);
+  }
+  else {
+    cam.own.dist = clamp(cam.own.dist * k, 16, 240);
+  }
+}
+
+function resetView() {
+  if (app.view === 'room' && app.mode === 'free') {
+    Object.assign(fol, { off: 0, pitch: FOL.pitch, dist: FOL.dist });
+    return;
+  }
+  cam.free = false;
+  Object.assign(cam.own, { yaw: cam.now.yaw, pitch: cam.now.pitch, dist: cam.now.dist });
+  cam.w = 0;
+  const a = { ...cam.own }, t0 = performance.now();
+  const go = () => {
+    const u = smooth((performance.now() - t0) / 450);
+    if (drag.size) return;
+    cam.own.yaw = a.yaw + wrap(-.52 - a.yaw) * u;
+    cam.own.pitch = mix(a.pitch, .09, u);
+    cam.own.dist = mix(a.dist, 64, u);
+    if (u < 1) requestAnimationFrame(go);
+  };
+  go();
+}
+
+/* ---------- 一格畫面 ---------- */
 const SC = {
-  VP: new Float32Array(16), SM: new Float32Array(16), R: new Float32Array(9), K: [1, 1], O: [0, 0], eye: [0, 0, 0],
-      root: [0, 0, 0], L: norm([-.55, .95, .68]), pl: new Float32Array(16), pc: new Float32Array(12), dc: [0, 0, 1],
-      t: 0
+  VP: new Float32Array(16), SM: new Float32Array(32), R: new Float32Array(9), K: [1, 1], O: [0, 0], eye: [0, 0, 0],
+      root: new Float32Array(8), L: norm([-.55, .95, .68]), pl: new Float32Array(16), pc: new Float32Array(12),
+      dc: [0, 0, 1, 64], t: 0, rigs: [], hall: false, decal: null
 };
 
 function draw() {
-  const w = cv.clientWidth, h = cv.clientHeight;
-  if (!w || !h) return;
-  const q = Math.min(devicePixelRatio || 1, 2) * ui.view;
-  view.resize(Math.max(2, Math.round(w * q)), Math.max(2, Math.round(h * q)));
-  const asp = w / h, f = 1 / Math.tan(FOV / 2), n = cam.now, D = n.dist * fit(asp);
-  const cp = Math.cos(n.pitch), c = cam.c;
-  const eye = [c[0] + Math.sin(n.yaw) * cp * D, Math.max(.8, c[1] + Math.sin(n.pitch) * D),
-      c[2] + Math.cos(n.yaw) * cp * D];
+  const w = cv.clientWidth, h = cv.clientHeight, room = app.view === 'room';
+  if (!w || !h || !app.unit) return;
+  const S = app.unit.stage, bodies = room ? app.room.bodies : [app.unit.body];
+  const q = Math.min(devicePixelRatio || 1, 2) * app.res;
+  gfx.resize(Math.max(2, Math.round(w * q)), Math.max(2, Math.round(h * q)));
+  const asp = w / h, n = cam.now, f = 1 / Math.tan(n.fov / 2 * DEG), D = n.dist * n.fit, cp = Math.cos(n.pitch);
+  const { c } = cam, d = [Math.sin(n.yaw) * cp * D, Math.sin(n.pitch) * D, Math.cos(n.yaw) * cp * D];
+  let k = 1;
+  if (room) { // 鏡頭不穿牆
+    for (const i of [0, 2]) {
+      const to = d[i] > 0 ? HALL - 4 : 4 - HALL;
+      if (d[i]) k = Math.min(k, Math.max(.05, (to - c[i]) / d[i]));
+    }
+  }
+  const eye = [c[0] + d[0] * k, clamp(c[1] + d[1] * k, .8, room ? WALL - 4 : 1e4), c[2] + d[2] * k];
   const V = look(eye, c), N = 1, F = 1400;
   mul(SC.VP, new Float32Array([f / asp, 0, 0, 0, 0, f, 0, 0, 0, 0, (F + N) / (N - F), -1, 0, 0, 2 * F * N / (N - F),
       0]), V);
@@ -117,416 +225,95 @@ function draw() {
   SC.R.set([...r, ...u, ...b]);
   SC.K = [asp / f, 1 / f];
   SC.eye = eye;
-  SC.t = sim.time;
-  const k = sim.node('Bipcore'), m = [k[0], Math.max(8, k[1]), k[2]];
-  const Q = look([m[0] + SC.L[0] * 85, m[1] + SC.L[1] * 85, m[2] + SC.L[2] * 85], m), R = 27, A = 5;
-  const B = 190;
-  mul(SC.SM, new Float32Array([1 / R, 0, 0, 0, 0, 1 / R, 0, 0, 0, 0, -2 / (B - A), 0, 0, 0, -(B + A) / (B - A), 1]),
-      Q);
-  SC.root = [k[0], Math.max(0, k[1] - 10.5), k[2]];
-  SC.dc = [decal.x, decal.z, decal.a];
-  sim.eye = eye;
-  paint.begin(eye, r, u, b, D);
-  if (ui.fx) {
-    sim.paint(paint);
-    sim.lights(SC.pl, SC.pc);
+  SC.t = S.time;
+  SC.hall = room;
+  SC.rigs = bodies.map(b => b.rig);
+  SC.root.fill(0);
+  bodies.forEach((x, i) => {
+    const k = x.core, m = [k[0], Math.max(8, k[1]), k[2]], R = 27, A = 5, B = 230;
+    const Q = look([m[0] + SC.L[0] * 85, m[1] + SC.L[1] * 85, m[2] + SC.L[2] * 85], m);
+    mul(SC.SM, new Float32Array([1 / R, 0, 0, 0, 0, 1 / R, 0, 0, 0, 0, -2 / (B - A), 0, 0, 0, -(B + A) / (B - A), 1]),
+        Q, 0, 0, i * 16);
+    SC.root.set([k[0], Math.max(0, k[1] - 10.5), k[2], 1], i * 4);
+  });
+  SC.decal = room ? app.floor : app.unit.floor;
+  SC.dc = room ? [0, 0, .9, 240] : [0, 0, 1, 64];
+  S.eye = eye;
+  ear.at = eye;
+  ear.right = r;
+  paint.begin(eye, r, u, b, D * k);
+  if (app.fx || app.mode === 'free') {
+    if (room) {
+      app.room.paint(paint);
+    }
+    else {
+      app.unit.body.paint(paint);
+      S.paint(paint);
+    }
+    S.lights(bodies, SC.pl, SC.pc);
   }
   else {
     SC.pc.fill(0);
   }
-  view.draw(sim.rig, paint, SC);
+  gfx.draw(paint, SC);
 }
 
-function floorPaint(real) {
-  const p = sim.pos, far = Math.hypot(p[0] - decal.x, p[2] - decal.z) > 26, rest = sim.def.loop;
-  if (far && rest) {
-    decal.a -= real * 2.5;
-    if (decal.a <= 0) {
-      decal.x = p[0];
-      decal.z = p[2];
-    }
+// 3D 的點落在畫面上的哪裡（CSS 像素），在鏡頭後面就沒有
+function project(p) {
+  const M = SC.VP, w = M[3] * p[0] + M[7] * p[1] + M[11] * p[2] + M[15];
+  if (w < 1) return null;
+  const x = (M[0] * p[0] + M[4] * p[1] + M[8] * p[2] + M[12]) / w;
+  const y = (M[1] * p[0] + M[5] * p[1] + M[9] * p[2] + M[13]) / w;
+  return [(x * .5 + .5) * cv.clientWidth, (.5 - y * .5) * cv.clientHeight, w];
+}
+
+function tick(real) {
+  if (!app.unit) return;
+  const dt = Math.min(real, .05);
+  if (app.view === 'pick') {
+    picker.step(dt);
+    viewPick(real);
+  }
+  else if (app.mode === 'free') {
+    input.poll(app.room.cmd, real);
+    app.room.step(dt * app.slow);
+    viewFree(real);
   }
   else {
-    decal.a = Math.min(1, decal.a + real * 1.6);
+    if (app.play) app.room.step(dt * app.speed);
+    viewShow(real);
   }
-  decal.a = clamp(decal.a, 0, 1);
-}
-
-/* ---------- 操作 ---------- */
-const drag = new Map();
-let pinch = 0;
-
-function pointers() {
-  cv.addEventListener('pointerdown', e => {
-    cv.setPointerCapture(e.pointerId);
-    drag.set(e.pointerId, [e.clientX, e.clientY]);
-    cv.classList.add('grab');
-    pinch = 0;
-  });
-  cv.addEventListener('pointermove', e => {
-    const a = drag.get(e.pointerId);
-    if (!a) return;
-    const dx = e.clientX - a[0], dy = e.clientY - a[1];
-    if (!dx && !dy) return;
-    takeOver();
-    a[0] = e.clientX;
-    a[1] = e.clientY;
-    if (drag.size === 1) {
-      cam.yaw -= dx * .0085;
-      cam.pitch = clamp(cam.pitch + dy * .006, -.12, 1.45);
+  draw();
+  if (app.view === 'room') {
+    if (app.mode === 'free') {
+      hud.update(real);
     }
     else {
-      const [p, q] = [...drag.values()], l = Math.hypot(p[0] - q[0], p[1] - q[1]);
-      if (pinch) cam.dist = clamp(cam.dist * pinch / l, 16, 240);
-      pinch = l;
-    }
-  });
-  const up = e => {
-    drag.delete(e.pointerId);
-    pinch = 0;
-    if (!drag.size) cv.classList.remove('grab');
-  };
-  cv.addEventListener('pointerup', up);
-  cv.addEventListener('pointercancel', up);
-  cv.addEventListener('wheel', e => {
-    e.preventDefault();
-    takeOver();
-    cam.dist = clamp(cam.dist * Math.exp((e.deltaMode ? e.deltaY * 24 : e.deltaY) * .0011), 16, 240);
-  }, { passive: false });
-  cv.addEventListener('dblclick', resetView);
-  cv.addEventListener('webglcontextlost', e => e.preventDefault());
-  cv.addEventListener('webglcontextrestored', () => location.reload());
-}
-
-function resetView() {
-  cam.free = false;
-  cam.yaw = cam.now.yaw;
-  cam.pitch = cam.now.pitch;
-  cam.dist = cam.now.dist;
-  cam.w = 0;
-  const a = [cam.yaw, cam.pitch, cam.dist], t0 = performance.now();
-  const go = () => {
-    const u = smooth((performance.now() - t0) / 450);
-    if (drag.size) return;
-    cam.yaw = a[0] + wrap(-.52 - a[0]) * u;
-    cam.pitch = mix(a[1], .09, u);
-    cam.dist = mix(a[2], 64, u);
-    if (u < 1) requestAnimationFrame(go);
-  };
-  go();
-}
-
-const defs = new Map();
-
-function defOf(form, m, v) {
-  const k = m.id + v;
-  if (!defs.has(k)) {
-    defs.set(k, {
-      id: m.id, variant: v, form, name: m.name, label: m.v[v][0], special: m.type === '必殺', seq: m.v[v][1],
-          kind: m.kind, hold: m.hold, cam: m.cam, from: m.from, w: m.w, hit: m.hit
-    });
-  }
-  return defs.get(k);
-}
-
-function basicOf(g, [label, [id, seq]]) {
-  if (!defs.has(id)) defs.set(id, { id, variant: '', name: g + '・' + label, label: '', seq, kind: 'none' });
-  return defs.get(id);
-}
-
-const CHANGE = {
-  A: {
-    id: 'toB', variant: '', form: 'B', name: '背包分離', label: '',
-        seq: [P('change_ma', { r: 1.15, show: ['rnd'], fade: .05 })], kind: 'none', next: 'B'
-  }, B: {
-    id: 'toA', variant: '', form: 'B', name: '背包合體', label: '', seq: [P('change_ms', { r: 1.15 })], kind: 'none',
-        next: 'A'
-  }
-};
-
-function run(def) {
-  if (!def) return;
-  cam.free = false;
-  ui.cur = def;
-  sim.start(def);
-  setPlay(true);
-  timeline();
-  mark();
-}
-
-function idle() {
-  ui.cur = null;
-  sim.start(IDLE);
-  setPlay(true);
-  timeline();
-  mark();
-}
-
-function swapForm(k) {
-  if (k === ui.form) return;
-  ui.form = k;
-  run(CHANGE[k === 'B' ? 'A' : 'B']);
-  list();
-  mark();
-}
-
-function finished(def) {
-  if (def.next && def.next !== sim.form) {
-    sim.setForm(def.next);
-    sim.start(IDLE);
-    return;
-  }
-  if (ui.loop && !def.next) {
-    sim.start(def);
-  }
-  else {
-    sim.start(IDLE);
-  }
-}
-
-function setPlay(on) {
-  ui.play = on;
-  const b = $('#play');
-  b.classList.toggle('on', on);
-  b.setAttribute('aria-label', on ? '暫停' : '播放');
-  b.title = on ? '暫停（空白鍵）' : '播放（空白鍵）';
-}
-
-function chip(text, fn, key) {
-  const b = el('button', 'chip', text);
-  b.type = 'button';
-  b.dataset.k = key;
-  b.addEventListener('click', fn);
-  return b;
-}
-
-function list() {
-  const L = $('#weapons');
-  L.replaceChildren();
-  for (const m of MOVES[ui.form]) {
-    const r = el('li', 'wep' + (m.type === '必殺' ? ' sp' : ''));
-    r.dataset.id = m.id;
-    const n = el('span', 'no', m.key), t = el('div', 'ttl');
-    t.append(el('b', '', m.name), el('span', 'ty', m.type));
-    const c = el('div', 'chips');
-    for (const v in m.v) {
-      c.append(chip(m.v[v][0], () => run(defOf(ui.form, m, v)), m.id + v));
-    }
-    r.append(n, t, c);
-    L.append(r);
-  }
-  for (const b of document.querySelectorAll('#form button')) {
-    b.setAttribute('aria-pressed', b.dataset.f === ui.form);
-  }
-}
-
-function basics() {
-  const L = $('#basics');
-  for (const [g, a] of BASIC) {
-    const r = el('div', 'row');
-    r.append(el('span', 'g', g));
-    const c = el('div', 'chips');
-    for (const x of a) {
-      const d = basicOf(g, x);
-      c.append(chip(x[0], () => run(d), d.id));
-    }
-    r.append(c);
-    L.append(r);
-  }
-}
-
-function mark() {
-  const k = ui.cur ? ui.cur.id + ui.cur.variant : '';
-  for (const b of document.querySelectorAll('.chip')) {
-    b.setAttribute('aria-pressed', b.dataset.k === k);
-  }
-  for (const w of document.querySelectorAll('.wep')) {
-    w.classList.toggle('on', !!ui.cur && w.dataset.id === ui.cur.id);
-  }
-  const n = $('#now');
-  n.classList.toggle('sp', !!ui.cur?.special);
-  n.textContent = ui.cur ? ui.cur.name + (ui.cur.label && !ui.cur.special ? '・' + ui.cur.label : '') : '待機';
-}
-
-function timeline() {
-  const T = $('#marks'), s = $('#seek');
-  T.replaceChildren();
-  if (!ui.cur) {
-    s.disabled = true;
-    s.value = 0;
-    s.max = 1;
-    shown = '';
-    $('#time').textContent = '';
-    paintBar();
-    return;
-  }
-  const p = sim.def === ui.cur ? sim.p : sim.plan(ui.cur);
-  ui.dur = p.dur;
-  s.disabled = false;
-  s.max = p.dur;
-  s.value = 0;
-  for (const I of p.items) {
-    if (I.t0 > 0 && !I.i) {
-      const e = el('i', 'cut');
-      e.style.left = I.t0 / p.dur * 100 + '%';
-      T.append(e);
-    }
-  }
-  for (const h of p.hits) {
-    const e = el('i', 'hit');
-    e.style.left = h.t / p.dur * 100 + '%';
-    T.append(e);
-  }
-  paintBar();
-}
-
-function paintBar() {
-  const s = $('#seek');
-  s.style.setProperty('--p', s.max > 0 ? s.value / s.max : 0);
-}
-
-let shown = '';
-
-function tellTime() {
-  if (!ui.cur) return;
-  const on = sim.def === ui.cur, t = on ? sim.t : ui.dur;
-  const x = t.toFixed(2) + ' / ' + ui.dur.toFixed(2) + ' 秒';
-  if (x !== shown) {
-    shown = x;
-    $('#time').textContent = x;
-    $('#seek').setAttribute('aria-valuetext', x);
-    if (!scrub) {
-      $('#seek').value = t;
-      paintBar();
+      show.time();
     }
   }
 }
 
-let scrub = false;
+let last = 0, slow = 0, cnt = 0;
 
-function seekTo(t) {
-  if (!ui.cur) return;
-  setPlay(false);
-  sim.seek(ui.cur, t);
-  moveCamera(0, ui.auto && !cam.free);
-  tellTime();
-}
-
-function variant(i) {
-  const m = MOVES[ui.form][i];
-  if (!m) return;
-  const V = Object.keys(m.v);
-  const c = ui.cur && ui.cur.id === m.id ? V.indexOf(ui.cur.variant) : -1;
-  run(defOf(ui.form, m, V[(c + 1) % V.length]));
-}
-
-function again() {
-  if (ui.cur) {
-    if (ui.cur.next) {
-      const k = ui.cur.next;
-      ui.form = k === 'B' ? 'A' : 'B';
-      sim.setForm(ui.form);
-      swapForm(k);
-    }
-    else {
-      run(ui.cur);
-    }
+function loop(now) {
+  requestAnimationFrame(loop);
+  const real = clamp((now - last) / 1000, 0, .1);
+  last = now;
+  tick(real);
+  slow += real;
+  if (++cnt === 90) { // 跑不動就降低解析度
+    if (slow / 90 > .026 && app.res > .55) app.res *= .82;
+    slow = cnt = 0;
   }
 }
 
-function flip(id, key, fn) {
-  const b = $(id);
-  b.setAttribute('aria-pressed', ui[key]);
-  b.addEventListener('click', () => {
-    ui[key] = !ui[key];
-    b.setAttribute('aria-pressed', ui[key]);
-    fn?.();
-  });
-}
-
-function controls() {
-  pointers();
-  $('#play').addEventListener('click', () => {
-    if (!ui.play && ui.cur && sim.def === ui.cur && sim.t >= ui.dur - 2e-3) {
-      run(ui.cur);
-    }
-    else {
-      setPlay(!ui.play);
-    }
-  });
-  $('#again').addEventListener('click', again);
-  $('#stand').addEventListener('click', idle);
-  const s = $('#seek');
-  s.addEventListener('input', () => {
-    scrub = true;
-    paintBar();
-    seekTo(+s.value);
-  });
-  s.addEventListener('change', () => {
-    scrub = false;
-  });
-  s.addEventListener('pointerup', () => s.blur());
-  for (const b of document.querySelectorAll('#speed button')) {
-    b.addEventListener('click', () => {
-      ui.speed = +b.dataset.s;
-      for (const c of document.querySelectorAll('#speed button')) {
-        c.setAttribute('aria-pressed', c === b);
-      }
-    });
-  }
-  flip('#fx', 'fx');
-  flip('#auto', 'auto', () => {
-    cam.free = false;
-  });
-  flip('#spin', 'spin');
-  flip('#loop', 'loop');
-  $('#home').addEventListener('click', resetView);
-  for (const b of document.querySelectorAll('#form button')) {
-    b.addEventListener('click', () => swapForm(b.dataset.f));
-  }
-  addEventListener('click', e => {
-    const b = e.detail > 0 && e.target.closest('button');
-    if (b) b.blur();
-  });
-  addEventListener('keydown', e => {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
-    const t = e.target, inBtn = t.tagName === 'BUTTON', k = e.key;
-    if (k === ' ' && !inBtn) {
-      e.preventDefault();
-      $('#play').click();
-    }
-    else if (/^[1-4]$/.test(k)) {
-      variant(+k - 1);
-    }
-    else if (k === 'f' || k === 'F') {
-      swapForm(ui.form === 'A' ? 'B' : 'A');
-    }
-    else if (k === 'r' || k === 'R') {
-      again();
-    }
-    else if (k === '0') {
-      idle();
-    }
-    else if (t === cv && k.startsWith('Arrow')) {
-      e.preventDefault();
-      takeOver();
-      if (k === 'ArrowLeft') cam.yaw -= .12;
-      if (k === 'ArrowRight') cam.yaw += .12;
-      if (k === 'ArrowUp') cam.pitch = clamp(cam.pitch + .08, -.12, 1.45);
-      if (k === 'ArrowDown') cam.pitch = clamp(cam.pitch - .08, -.12, 1.45);
-    }
-    else if ((k === 'ArrowLeft' || k === 'ArrowRight') && t.id !== 'seek' && ui.cur) {
-      e.preventDefault();
-      seekTo(clamp((sim.def === ui.cur ? sim.t : ui.dur) + (k === 'ArrowLeft' ? -1 : 1) / 30, 0, ui.dur));
-    }
-  });
-}
-
-function ground() {
+/* ---------- 地板圖案 ---------- */
+function floorArt(size, span, paintIt) {
   const c = document.createElement('canvas');
-  c.width = c.height = 1024;
-  const g = c.getContext('2d'), u = 16;
-  g.translate(512, 512);
+  c.width = c.height = size;
+  const g = c.getContext('2d'), u = size / span;
+  g.translate(size / 2, size / 2);
   const ink = 'rgba(214,224,226,';
   const ring = (r, w, a, A = 0, B = TAU, col) => {
     g.beginPath();
@@ -535,143 +322,324 @@ function ground() {
     g.strokeStyle = col || ink + a + ')';
     g.stroke();
   };
-  ring(29, .35, .5);
-  ring(23.2, .18, .42);
-  for (let i = 0; i < 72; i++) {
-    g.save();
-    g.rotate(i * TAU / 72);
-    g.fillStyle = ink + (i % 6 ? .32 : .62) + ')';
-    g.fillRect(-.09 * u, 29.4 * u, .18 * u, (i % 6 ? .7 : 1.5) * u);
-    g.restore();
-  }
-  for (const a of [0, Math.PI]) {
-    for (let i = 0; i < 9; i++) {
-      const s = a - .27 + i * .06;
-      ring(26.1, 3.2, 1, s, s + .032, 'rgba(222,96,140,.62)');
+  const ticks = (r, n, big, len, w) => {
+    for (let i = 0; i < n; i++) {
+      g.save();
+      g.rotate(i * TAU / n);
+      g.fillStyle = ink + (i % big ? .32 : .62) + ')';
+      g.fillRect(-w / 2 * u, r * u, w * u, (i % big ? len * .47 : len) * u);
+      g.restore();
     }
-  }
-  const text = (s, r, mid, size, col) => {
+  };
+  const text = (s, r, mid, size, a) => {
     g.font = '600 ' + size * u + 'px Bahnschrift,"DIN Alternate","Arial Narrow",sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillStyle = col;
-    const W = [...s].map(x => g.measureText(x).width + size * u * .16);
-    const T = W.reduce((a, b) => a + b, 0);
+    g.fillStyle = ink + a + ')';
+    const W = [...s].map(x => g.measureText(x).width + size * u * .16), T = W.reduce((a, b) => a + b, 0);
     let x = -T / 2;
     [...s].forEach((ch, i) => {
-      const a = mid - (x + W[i] / 2) / (r * u);
       g.save();
-      g.rotate(a);
+      g.rotate(mid - (x + W[i] / 2) / (r * u));
       g.translate(0, r * u);
       g.fillText(ch, 0, 0);
       g.restore();
       x += W[i];
     });
   };
-  text('INFINITE JUSTICE', 26.1, 0, 3.1, ink + '.72)');
-  text('INFINITE JUSTICE', 26.1, Math.PI, 3.1, ink + '.72)');
+  paintIt({ g, u, ink, ring, ticks, text });
+  return gfx.decal(c);
+}
+
+const unitFloor = en => floorArt(1024, 64, ({ g, u, ink, ring, ticks, text }) => {
+  const s = en.replace(/ Gundam$/i, '').toUpperCase(), size = Math.min(3.1, 46 / s.length);
+  ring(29, .35, .5);
+  ring(23.2, .18, .42);
+  ticks(29.4, 72, 6, 1.5, .18);
+  for (const a of [0, Math.PI]) {
+    for (let i = 0; i < 9; i++) {
+      ring(26.1, 3.2, 1, a - .27 + i * .06, a - .238 + i * .06, 'rgba(222,96,140,.62)');
+    }
+  }
+  text(s, 26.1, 0, size, .72);
+  text(s, 26.1, Math.PI, size, .72);
   g.fillStyle = ink + '.6)';
   g.beginPath();
   g.moveTo(0, 21.4 * u);
   g.lineTo(-1.5 * u, 19.2 * u);
   g.lineTo(1.5 * u, 19.2 * u);
   g.fill();
-  return c;
+});
+
+// 機房中央：以標靶為中心的距離圈，數字和資料表的射程用同一個單位
+const roomFloor = () => floorArt(2048, 240, ({ g, u, ink, ring, ticks, text }) => {
+  for (const d of [200, 400, 600]) {
+    const r = d / GU;
+    ring(r, .5, .5);
+    ticks(r + .6, d / 5, 5, 1.8, .22);
+    for (let i = 0; i < 4; i++) {
+      text(String(d), r + 5, i * Math.PI / 2, 4.6, .62);
+    }
+  }
+  ring(14, .3, .45);
+  for (let i = 0; i < 4; i++) {
+    ring(17, 2.4, 1, i * Math.PI / 2 + .5, i * Math.PI / 2 + 1.07, 'rgba(222,96,140,.6)');
+  }
+  g.fillStyle = ink + '.4)';
+  for (const [x, y, w, h] of [[-.2, -11, .4, 22], [-11, -.2, 22, .4]]) {
+    g.fillRect(x * u, y * u, w * u, h * u);
+  }
+});
+
+/* ---------- 換頁 ---------- */
+// 載入一台機體並放進顯示卡，載過的直接用
+async function unitOf(id) {
+  const u = await loadUnit(id);
+  if (!u.body) {
+    gfx.add(u.H);
+    u.stage = new Stage();
+    u.stage.ear = ear;
+    u.body = new Body(u.H, u.U, u.stage);
+    for (const k in u.body.rigs) {
+      const rig = u.body.rigs[k], W = u.body.arms[k].find(w => w.boom); // 會飛出去的武器另外多畫一份
+      gfx.body(rig, W ? rig.mesh[rig.ix.get(W.boom.part.toLowerCase())] : undefined);
+    }
+    u.body.tick(0, () => {});
+  }
+  return u;
 }
 
-let last = 0, slow = 0, cnt = 0;
-
-function tick(real) {
-  if (ui.play) sim.step(Math.min(real, .05) * ui.speed);
-  moveCamera(real);
-  floorPaint(real);
-  draw();
-  tellTime();
+async function target() {
+  if (!app.foe) {
+    const t = await loadUnit('target');
+    gfx.add(t.H);
+    app.foe = new Body(t.H, t.U, new Stage());
+    gfx.body(app.foe.rig);
+  }
+  return app.foe;
 }
 
-function loop(now) {
-  requestAnimationFrame(loop);
-  const real = clamp((now - last) / 1000, 0, .1);
-  last = now;
-  tick(real);
-  slow += real;
-  if (++cnt === 90) {
-    if (slow / 90 > .026 && ui.view > .55) ui.view *= .82;
-    slow = cnt = 0;
+function fail(e) {
+  console.error(e);
+  const L = $('#load');
+  L.textContent = e.message === 'webgl' ? '這個瀏覽器沒有開啟 WebGL2，無法顯示 3D 模型。請改用新版 Chrome 或 Edge。' : '載入失敗：' + e.message;
+  L.classList.add('bad');
+  document.body.classList.remove('ready');
+}
+
+function setView(view, mode = app.mode) {
+  app.view = view;
+  app.mode = mode;
+  const A = $('#app');
+  A.dataset.view = view;
+  A.dataset.mode = mode;
+  for (const b of $$('#mode button')) {
+    b.setAttribute('aria-pressed', b.dataset.m === mode);
+  }
+  const s = $('.stage');
+  s.classList.remove('cut');
+  void s.offsetWidth;
+  s.classList.add('cut'); // 換頁時淡入
+  hud.open(false);
+  ear.hush();
+  ear.hold(false);
+  cam.w = 0;
+  cam.free = false;
+  cam.last = null;
+  input.clear();
+}
+
+async function enter(id) {
+  if (app.busy) return;
+  app.busy = true;
+  picker.wait(true);
+  try {
+    const [u, foe] = await Promise.all([unitOf(id), target()]);
+    app.id = id;
+    app.unit = u;
+    foe.S = u.stage;
+    if (!u.room) u.room = new Room(u.stage, u.body, foe);
+    app.room = u.room;
+    if (u.body.form !== picker.form && u.U.forms[picker.form]) u.body.setForm(picker.form);
+    hud.join(u);
+    show.join(u);
+    ear.need([...new Set([...u.H.sounds, ...foe.H.sounds])]);
+    startFree();
+    if (location.hash !== '#' + id) {
+      app.pushed = true;
+      location.hash = id;
+    }
+    document.title = picker.item(id).name + '｜鋼彈訓練機房'; // 先換網址再換標題，按上一頁時標題才會對
+  }
+  catch (e) {
+    fail(e);
+  }
+  app.busy = false;
+  picker.wait(false);
+}
+
+function startFree() {
+  const R = app.room;
+  setView('room', 'free');
+  R.mode = 'free';
+  app.unit.stage.mute = false;
+  R.place();
+  Object.assign(fol, FOL);
+  viewFree(0, true);
+  hud.fresh();
+}
+
+function startShow() {
+  setView('room', 'show');
+  app.room.mode = 'show';
+  Object.assign(cam.own, { yaw: -.52, pitch: .09, dist: 64 });
+  show.idle();
+  viewShow(0, true);
+}
+
+function leave() {
+  setView('pick');
+  if (document.pointerLockElement) document.exitPointerLock();
+  document.title = '選擇機體｜鋼彈訓練機房';
+  if (location.hash) { // 網址也退回選擇頁
+    try {
+      app.pushed ? history.back() : history.replaceState(null, '', location.pathname + location.search);
+    }
+    catch {
+      location.hash = '';
+    }
+  }
+  app.pushed = false;
+  picker.back();
+  viewPick(0, true);
+}
+
+function route() {
+  const id = location.hash.slice(1), x = picker.item(id);
+  if (x?.ready) {
+    if (app.view !== 'room' || app.id !== id) enter(id);
+  }
+  else if (app.view === 'room') {
+    leave();
   }
 }
+
+/* ---------- 滑鼠和手指 ---------- */
+function pointers() {
+  const freeRoom = () => app.view === 'room' && app.mode === 'free';
+  cv.addEventListener('pointerdown', e => {
+    ear.open();
+    if (e.button === 2 && freeRoom()) return hud.lock();
+    if (e.button > 0) return;
+    drag.set(e.pointerId, { x: e.clientX, y: e.clientY, go: 0, t: performance.now(), mouse: e.pointerType === 'mouse' });
+    pinch = 0;
+    if (document.pointerLockElement === cv) {
+      input.fire = true;
+      input.tap();
+      return;
+    }
+    cv.setPointerCapture(e.pointerId);
+    cv.classList.add('grab');
+  });
+  cv.addEventListener('pointermove', e => {
+    if (document.pointerLockElement === cv) return turn(e.movementX * .42, e.movementY * .42);
+    const a = drag.get(e.pointerId);
+    if (!a) return;
+    const dx = e.clientX - a.x, dy = e.clientY - a.y;
+    if (!dx && !dy) return;
+    a.x = e.clientX;
+    a.y = e.clientY;
+    a.go += Math.abs(dx) + Math.abs(dy);
+    if (a.go < 5) return;
+    if (drag.size === 1) return turn(dx, dy);
+    const [p, q] = [...drag.values()], l = Math.hypot(p.x - q.x, p.y - q.y);
+    if (pinch) zoom(pinch / l);
+    pinch = l;
+  });
+  const up = e => {
+    const a = drag.get(e.pointerId);
+    drag.delete(e.pointerId);
+    pinch = 0;
+    if (!drag.size) cv.classList.remove('grab');
+    if (a?.mouse && a.go < 5 && performance.now() - a.t < 300 && e.type === 'pointerup' && freeRoom()) {
+      input.tap(); // 點一下是攻擊，拖曳是轉視角
+    }
+    input.fire = false;
+  };
+  cv.addEventListener('pointerup', up);
+  cv.addEventListener('pointercancel', up);
+  cv.addEventListener('contextmenu', e => freeRoom() && e.preventDefault());
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    zoom(Math.exp((e.deltaMode ? e.deltaY * 24 : e.deltaY) * .0011));
+  }, { passive: false });
+  cv.addEventListener('dblclick', () => freeRoom() || resetView());
+  cv.addEventListener('webglcontextlost', e => e.preventDefault());
+  cv.addEventListener('webglcontextrestored', () => location.reload());
+}
+
+const press = (b, on) => b.setAttribute('aria-pressed', !!on);
+
+function controls() {
+  pointers();
+  $('#back').addEventListener('click', leave);
+  $('#home').addEventListener('click', resetView);
+  $('#sound').addEventListener('click', () => press($('#sound'), ear.toggle()));
+  press($('#sound'), ear.on);
+  for (const b of $$('#mode button')) {
+    b.addEventListener('click', () => {
+      if (b.dataset.m === app.mode) return;
+      b.dataset.m === 'free' ? startFree() : startShow();
+    });
+  }
+  addEventListener('pointerdown', () => ear.open(), true);
+  addEventListener('keydown', () => ear.open(), true);
+  addEventListener('click', e => { // 用滑鼠按完按鈕就把焦點還給畫面，空白鍵才不會又按到它
+    const b = e.detail > 0 && e.target.closest('button');
+    if (b) b.blur();
+  });
+  addEventListener('keydown', e => {
+    if (e.ctrlKey || e.altKey || e.metaKey || app.view !== 'room') return;
+    if (app.mode === 'free') {
+      input.key(e, true);
+    }
+    else {
+      show.key(e);
+    }
+  });
+  addEventListener('keyup', e => input.key(e, false));
+  addEventListener('blur', () => input.clear());
+  addEventListener('hashchange', route);
+}
+
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 async function boot() {
   cv = $('#cv');
   try {
-    H = await unpack();
-    view = new View(cv, H);
-    paint = new Paint(H);
-    sim = new Sim(H);
-    sim.done = finished;
-    const se = H.names.indexOf('SE'), sm = H.forms.B.nodes.find(n => n[0] === se)[2];
-    view.body(sim.rigs.A);
-    view.body(sim.rigs.B, sm);
-    view.setDecal(ground());
-    list();
-    basics();
+    gfx = new View(cv);
+    paint = new Paint();
+    app.floor = roomFloor();
+    if (still) app.auto = false;
+    picker.start();
+    hud.start();
+    show.start();
     controls();
-    mark();
-    timeline();
-    moveCamera(0, true);
+    const id = location.hash.slice(1), first = picker.item(id)?.ready ? id : FILES.roster.find(x => x.ready).id;
+    await picker.choose(first);
+    viewPick(0, true);
     draw();
     document.body.classList.add('ready');
     requestAnimationFrame(t => {
       last = t;
       loop(t);
     });
+    if (first === id) await enter(id);
+    target().catch(() => {}); // 先把標靶載好，按下去就能進
   }
   catch (e) {
-    console.error(e);
-    $('#load').textContent = String(e.message) === 'webgl' ? '這個瀏覽器沒有開啟 WebGL2，無法顯示 3D 模型。請改用新版 Chrome 或 Edge。' : '模型載入失敗：' + e.message;
-    $('#load').classList.add('bad');
+    fail(e);
   }
 }
-
-window.__demo = {
-  get sim() {
-    return sim;
-  }, get cam() {
-    return cam;
-  }, ui, view: () => view, tick, draw, run: (id, v = 'stay') => {
-    const f = id[0];
-    if (MOVES[f]) {
-      const m = MOVES[f].find(m => m.id === id);
-      if (m) {
-        if (ui.form !== f) {
-          ui.form = f;
-          sim.setForm(f);
-          sim.start(IDLE, true);
-          list();
-        }
-        run(defOf(f, m, v));
-        return;
-      }
-    }
-    run(defs.get(id));
-  }, at(t) {
-    seekTo(t);
-    moveCamera(0, true);
-    draw();
-  }, look(yaw, pitch, dist) {
-    takeOver();
-    Object.assign(cam, { yaw, pitch, dist });
-    moveCamera(0, true);
-    draw();
-  }, form(k) {
-    ui.form = k;
-    sim.setForm(k);
-    sim.start(IDLE, true);
-    ui.cur = null;
-    list();
-    mark();
-    timeline();
-  }
-};
 
 boot();

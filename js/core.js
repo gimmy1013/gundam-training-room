@@ -95,20 +95,59 @@ const rnd = () => {
 
 const rr = a => a[0] + (a[1] - a[0]) * rnd();
 
-/* ---------- 解開資料檔 ---------- */
-async function unpack() {
-  const s = atob(window.PACK);
-  window.PACK = null;
-  const z = new Uint8Array(s.length);
+/* ---------- 載入資料 ----------
+   每台機體是一個資料夾：units/編號/unit.js（招式設定）和 units/編號/data.js（模型、貼圖、動作、特效）。
+   一律用 <script> 載入，所以不架伺服器、直接點開 index.html 也能用。 */
+const FILES = { roster: [], unit: {}, pack: {} };
+const ROSTER = list => FILES.roster.push(...list);
+const UNIT = (id, def) => FILES.unit[id] = def;
+const PACK = (id, text) => FILES.pack[id] = text;
+
+const script = src => new Promise((ok, bad) => {
+  const s = document.createElement('script');
+  s.src = src;
+  s.onload = () => {
+    s.remove();
+    ok();
+  };
+  s.onerror = () => {
+    s.remove();
+    bad(new Error('讀不到檔案 ' + src));
+  };
+  document.head.append(s);
+});
+
+async function gunzip(text) {
+  const s = atob(text), z = new Uint8Array(s.length);
   for (let i = 0; i < z.length; i++) {
     z[i] = s.charCodeAt(i);
   }
-  const buf = await new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  return new Response(new Blob([z]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+
+// 檔案開頭是目錄（JSON），後面接著所有的數字
+function readPack(buf) {
   const hl = new DataView(buf).getUint32(0, true);
   const H = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, hl)));
   H.buf = buf;
   H.at = 8 + hl + (4 - hl % 4) % 4;
   return H;
+}
+
+const loaded = new Map();
+
+function loadUnit(id) {
+  if (!loaded.has(id)) {
+    const job = (async () => {
+      await Promise.all([script('units/' + id + '/unit.js'), script('units/' + id + '/data.js')]);
+      const H = readPack(await gunzip(FILES.pack[id]));
+      delete FILES.pack[id];
+      return { id, H, U: FILES.unit[id] };
+    })();
+    job.catch(() => loaded.delete(id));
+    loaded.set(id, job);
+  }
+  return loaded.get(id);
 }
 
 /* ---------- 一種形態的機體：骨架、動作、零件顯示 ---------- */
@@ -206,6 +245,27 @@ class Rig {
     o[q + 3] = v * l;
   }
 
+  // 擺出某個動作的第一格，看外形離中心最遠有多遠，手上拿的不算。鏡頭用來決定要退多遠
+  reach(name, held) {
+    const { H, world: W } = this;
+    let far = 0;
+    this.hidden = new Set([...held].map(p => this.ix.get(p)));
+    this.sample(this.clip(name), 0, this.cur);
+    this.solve(Fx.ID);
+    this.mesh.forEach((k, i) => {
+      const M = H.meshes[k], o = i * 16;
+      if (!M || !this.vis[i]) return;
+      const P = new Float32Array(H.buf, H.at + M.p, M.nv * 3);
+      for (let j = 0; j < P.length; j += 3) {
+        far = Math.max(far, Math.hypot(W[o] * P[j] + W[o + 4] * P[j + 1] + W[o + 8] * P[j + 2] + W[o + 12],
+            W[o + 2] * P[j] + W[o + 6] * P[j + 1] + W[o + 10] * P[j + 2] + W[o + 14]));
+      }
+    });
+    this.hidden.clear();
+    this.cur.set(this.bind);
+    return far;
+  }
+
   pose(c, f, w) {
     this.sample(c, f, this.cur);
     if (w < 1) {
@@ -247,7 +307,10 @@ Rig.L = new Float32Array(16);
 
 /* ---------- 粒子特效，數值來自遊戲的特效檔 ---------- */
 class Fx {
-  constructor(def, mat, o = {}) {
+  constructor(H, no, mat, o = {}) {
+    const def = H.fx[no];
+    this.H = H;
+    this.no = no;
     this.def = def;
     this.mat = mat;
     this.o = o;
@@ -424,10 +487,8 @@ class Batch {
 const floorFade = r => 64 * clamp(Math.round(r * .3), 1, 8);
 
 class Paint {
-  constructor(H) {
-    this.H = H;
+  constructor() {
     this.b = new Map();
-    this.shapes = {};
   }
 
   begin(eye, right, up, back, span) {
@@ -450,11 +511,11 @@ class Paint {
     return b;
   }
 
-  shape(id) {
-    let s = this.shapes[id];
-    if (s) return s;
-    const { H } = this, m = H.meshes[H.fxm[id].m];
-    return this.shapes[id] = {
+  shape(H, id) {
+    const all = H.shapes ||= {};
+    if (all[id]) return all[id];
+    const m = H.meshes[H.fxm[id].m];
+    return all[id] = {
       nv: m.nv, ni: m.nf * 3, p: new Float32Array(H.buf, H.at + m.p, m.nv * 3),
           n: new Int8Array(H.buf, H.at + m.n, m.nv * 4), u: new Int16Array(H.buf, H.at + m.u, m.nv * 2),
           i: new Uint16Array(H.buf, H.at + m.i, m.nf * 3)
@@ -492,7 +553,7 @@ class Paint {
     for (const m of f.em) {
       const E = m.e;
       if (!m.ps.length) continue;
-      const S = E.m && this.shape(E.m), tx = E.tx || (E.m && this.H.fxm[E.m].tx);
+      const S = E.m && this.shape(f.H, E.m), tx = E.tx || (E.m && f.H.fxm[E.m].tx);
       if (!tx) continue;
       const B = this.get(tx, E.ds);
       for (const p of m.ps) {
@@ -527,19 +588,7 @@ class Paint {
           const n = B.nv;
           for (let k = 0; k < S.nv; k++) {
             const P = at(N, S.p[k * 3], S.p[k * 3 + 1], S.p[k * 3 + 2]);
-            let f2 = 1;
-            if (E.m === '1082') {
-              const nx = S.n[k * 4], ny = S.n[k * 4 + 1], nz = S.n[k * 4 + 2];
-              const v = norm([
-                N[0] * nx / (sx * sx) + N[4] * ny / (sy * sy) + N[8] * nz / (sz * sz),
-                    N[1] * nx / (sx * sx) + N[5] * ny / (sy * sy) + N[9] * nz / (sz * sz),
-                    N[2] * nx / (sx * sx) + N[6] * ny / (sy * sy) + N[10] * nz / (sz * sz)
-              ]);
-              const y = norm(sub3(this.eye, P));
-              f2 = Math.pow(Math.abs(v[0] * y[0] + v[1] * y[1] + v[2] * y[2]), 1.6);
-            }
-            B.vert(P, E.m === '1082' ? .5 : S.u[k * 2] / 8192, E.m === '1082' ? .5 : S.u[k * 2 + 1] / 8192, cr * f2,
-                cg * f2, cb * f2);
+            B.vert(P, S.u[k * 2] / 8192, S.u[k * 2 + 1] / 8192, cr, cg, cb);
           }
           for (let k = 0; k < S.ni; k++) {
             B.i[B.ni++] = n + S.i[k];
